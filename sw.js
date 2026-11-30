@@ -1,5 +1,5 @@
 // Hobby Tracker Service Worker - Offline-First Engine
-const CACHE_NAME = 'hobby-tracker-v3.11';
+const CACHE_NAME = 'hobby-tracker-v3.12';
 
 const APP_SHELL = [
   './',

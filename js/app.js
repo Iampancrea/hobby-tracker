@@ -162,16 +162,32 @@ const App = {
 
     // Quick Sync Buttons
     const triggerSync = async () => {
+      const syncMsg = document.getElementById('sync-settings-msg');
+      if (syncMsg) {
+        syncMsg.innerHTML = '<span style="color:var(--text-muted);">Syncing encrypted vault with GitHub Gist...</span>';
+        syncMsg.style.display = 'block';
+      }
       const res = await Sync.syncNow();
-      if (!res.success && res.reason === 'not_configured') {
+      if (res.success) {
+        await Views.renderSettings();
+      } else if (res.reason === 'not_configured') {
         this.switchView('settings');
         alert('Please configure your GitHub Personal Access Token in Settings to enable Cloud Sync.');
-      } else if (!res.success && res.reason === 'locked') {
+      } else if (res.reason === 'locked') {
         this.switchView('settings');
-        const syncMsg = document.getElementById('sync-settings-msg');
+        const msgEl = document.getElementById('sync-settings-msg');
+        if (msgEl) {
+          this.showSyncMasterPasswordPrompt(msgEl);
+          msgEl.scrollIntoView({ behavior: 'smooth' });
+        }
+      } else {
+        const errText = res.error || (res.reason === 'offline' ? 'Device appears to be offline.' : res.reason) || 'Unknown sync error';
         if (syncMsg) {
-          this.showSyncMasterPasswordPrompt(syncMsg);
-          syncMsg.scrollIntoView({ behavior: 'smooth' });
+          syncMsg.innerHTML = `<span style="color:var(--danger);">⚠️ Sync failed: ${Views.escapeHtml(errText)}</span>`;
+          syncMsg.style.display = 'block';
+        }
+        if (this.currentViewName !== 'settings') {
+          alert(`Sync failed: ${errText}`);
         }
       }
     };
@@ -401,19 +417,23 @@ const App = {
 
         try {
           await Storage.saveSyncConfig({ token, autoSync });
-          syncMsg.innerHTML = '<span style="color:var(--primary);">Sync settings saved! Testing connection...</span>';
-          syncMsg.style.display = 'block';
 
           if (token) {
+            syncMsg.innerHTML = '<span style="color:var(--primary);">Sync settings saved! Testing connection...</span>';
+            syncMsg.style.display = 'block';
             const res = await Sync.syncNow();
             if (res.success) {
-              syncMsg.innerHTML = '<span style="color:var(--primary);">✓ Successfully connected and synced with GitHub Private Gist!</span>';
-              Views.renderSettings();
+              await Views.renderSettings();
             } else if (res.reason === 'locked') {
               this.showSyncMasterPasswordPrompt(syncMsg);
             } else {
-              syncMsg.innerHTML = `<span style="color:var(--danger);">⚠️ Connection error: ${res.error || res.reason}</span>`;
+              syncMsg.innerHTML = `<span style="color:var(--danger);">⚠️ Connection error: ${Views.escapeHtml(res.error || res.reason)}</span>`;
+              syncMsg.style.display = 'block';
             }
+          } else {
+            Sync.setStatus('idle');
+            syncMsg.innerHTML = '<span style="color:var(--text-muted);">Sync settings saved (no token configured — Cloud Sync paused).</span>';
+            syncMsg.style.display = 'block';
           }
         } catch (err) {
           syncMsg.innerHTML = `<span style="color:var(--danger);">Error: ${err.message}</span>`;
@@ -707,7 +727,7 @@ const App = {
             }
           }
           if (msg) {
-            msg.textContent = '✓ You are already on the latest version (v3.11)!';
+            msg.textContent = '✓ You are already on the latest version (v3.12)!';
             setTimeout(() => {
               if (msg) msg.style.display = 'none';
             }, 3500);

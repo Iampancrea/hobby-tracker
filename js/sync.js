@@ -67,7 +67,7 @@ const Sync = {
       'Content-Type': 'application/json'
     };
 
-    const options = { method, headers };
+    const options = { method, headers, cache: 'no-store' };
     if (body) options.body = JSON.stringify(body);
 
     const res = await fetch(`https://api.github.com${endpoint}`, options);
@@ -91,11 +91,19 @@ const Sync = {
       }
     }
 
-    // Search user's recent gists for the filename
+    // Search user's recent gists for the filename; prefer populated vaults over initial empty stubs
     const gists = await this.ghRequest('/gists?per_page=100', token);
-    const existing = gists.find(g => g.files && g.files[this.GIST_FILENAME]);
-    if (existing) {
-      return this.ghRequest(`/gists/${existing.id}`, token);
+    const matches = (Array.isArray(gists) ? gists : []).filter(g => g.files && g.files[this.GIST_FILENAME]);
+    if (matches.length > 0) {
+      matches.sort((a, b) => {
+        const sizeA = (a.files[this.GIST_FILENAME] && a.files[this.GIST_FILENAME].size) || 0;
+        const sizeB = (b.files[this.GIST_FILENAME] && b.files[this.GIST_FILENAME].size) || 0;
+        const popA = sizeA > 120 ? 1 : 0;
+        const popB = sizeB > 120 ? 1 : 0;
+        if (popB !== popA) return popB - popA;
+        return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+      });
+      return this.ghRequest(`/gists/${matches[0].id}`, token);
     }
 
     // Create a new secret gist
@@ -261,8 +269,20 @@ const Sync = {
     const quoteMap = new Map();
     (local.quotes || []).forEach(q => quoteMap.set(q.id, q));
     (remote.quotes || []).forEach(q => {
-      if (!tombstones.quotes[q.id] && !quoteMap.has(q.id)) {
+      const deletedAt = tombstones.quotes[q.id];
+      const remoteUpdated = new Date(q.updatedAt || q.createdAt || 0).getTime();
+      if (deletedAt && new Date(deletedAt).getTime() >= remoteUpdated) {
+        quoteMap.delete(q.id);
+        return;
+      }
+      if (!quoteMap.has(q.id)) {
         quoteMap.set(q.id, q);
+      } else {
+        const localQuote = quoteMap.get(q.id);
+        const localUpdated = new Date(localQuote.updatedAt || localQuote.createdAt || 0).getTime();
+        if (remoteUpdated > localUpdated) {
+          quoteMap.set(q.id, q);
+        }
       }
     });
     merged.quotes = Array.from(quoteMap.values()).filter(q => !tombstones.quotes[q.id]);
@@ -384,17 +404,27 @@ const Sync = {
       if (fileObj && fileObj.content) {
         let contentRaw = fileObj.content;
         if (fileObj.truncated && fileObj.raw_url) {
-          const rawRes = await fetch(fileObj.raw_url);
+          const rawRes = await fetch(fileObj.raw_url, { cache: 'no-store' });
           contentRaw = await rawRes.text();
         }
 
+        let parsed = null;
         try {
-          const parsed = JSON.parse(contentRaw);
-          if (parsed.ciphertext && parsed.iv && parsed.salt) {
+          parsed = JSON.parse(contentRaw);
+        } catch (_) {}
+
+        if (parsed && parsed.ciphertext && parsed.iv && parsed.salt) {
+          try {
             remoteState = await CryptoUtils.decrypt(parsed, password);
+          } catch (e) {
+            // Abort on genuine AES-GCM decryption failure so a mismatched password never overwrites remote vault data
+            if (e && typeof e.message === 'string' && e.message.startsWith('Decryption failed')) {
+              const msg = 'Decryption failed: Make sure this device uses the same Master Password as your other device.';
+              this.setStatus('error', msg);
+              return { success: false, reason: 'decrypt_failed', error: msg };
+            }
+            console.warn('Could not decrypt remote gist (might be first sync or different password):', e);
           }
-        } catch (e) {
-          console.warn('Could not decrypt remote gist (might be first sync or different password):', e);
         }
       }
 

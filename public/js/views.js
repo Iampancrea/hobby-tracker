@@ -1324,6 +1324,12 @@ const Views = {
 
   // Settings view
   async renderSettings() {
+    try {
+      if (Storage.isUnlocked()) {
+        await this.loadState();
+      }
+    } catch (_) {}
+
     // 1. Sync configuration
     try {
       const syncConfig = await Storage.getSyncConfig();
@@ -1337,9 +1343,26 @@ const Views = {
       if (autoSyncToggle) autoSyncToggle.checked = syncConfig.autoSync !== false;
 
       if (syncMsg) {
-        if (syncConfig.lastSyncedAt) {
+        const curState = this.state || {};
+        const habitsCount = (curState.habits || []).filter(h => !h.archived).length;
+        const tasksCount = (curState.tasks || []).filter(t => !t.archived).length;
+        const plansCount = (curState.goals || []).filter(g => !g.parentId).length;
+        const thoughtsCount = (curState.thoughts || []).length;
+        const quotesCount = (curState.quotes || []).length;
+        const summary = `${habitsCount} habits · ${tasksCount} tasks · ${plansCount} plans · ${thoughtsCount} thoughts · ${quotesCount} quotes`;
+
+        if (typeof Sync !== 'undefined' && Sync.status === 'error' && Sync.lastError) {
+          const prevSync = syncConfig.lastSyncedAt
+            ? ` <span style="color:var(--text-muted); font-size:12px;">(Last synced: ${new Date(syncConfig.lastSyncedAt).toLocaleString()})</span>`
+            : '';
+          syncMsg.innerHTML = `<span style="color:var(--danger);">⚠️ Sync failed: ${this.escapeHtml(Sync.lastError)}</span>${prevSync}`;
+          syncMsg.style.display = 'block';
+        } else if (syncConfig.token && typeof Storage !== 'undefined' && !Storage.getMasterPassword()) {
+          syncMsg.innerHTML = `<span style="color:var(--amber-glow, #b45309);">🔐 Unlocked with Quick PIN — click <strong>Sync Now</strong> to authorize Master Password and sync (${summary}).</span>`;
+          syncMsg.style.display = 'block';
+        } else if (syncConfig.lastSyncedAt) {
           const timeAgo = new Date(syncConfig.lastSyncedAt).toLocaleString();
-          syncMsg.innerHTML = `<span style="color:var(--primary);">✓ Last Synced: ${timeAgo}</span>`;
+          syncMsg.innerHTML = `<span style="color:var(--primary);">✓ Last Synced: ${timeAgo}</span> <span style="color:var(--text-muted); font-size:12px;">(${summary})</span>`;
           syncMsg.style.display = 'block';
         } else {
           syncMsg.style.display = 'none';
@@ -1357,11 +1380,6 @@ const Views = {
     }
 
     // 3. Quotes
-    try {
-      if (!this.state && Storage.isUnlocked()) {
-        await this.loadState();
-      }
-    } catch (_) {}
     const quotesList = document.getElementById('quotes-list');
     const quotes = (this.state && this.state.quotes) || [];
     

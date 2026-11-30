@@ -321,6 +321,14 @@ const Storage = {
 
     auth.masterSalt = CryptoUtils.generateSalt(16);
     auth.masterHash = await CryptoUtils.sha256(newPassword, auth.masterSalt);
+    if (auth.pinHash && auth.pinSalt) {
+      const sessionPin = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('ht_session_pin') : null;
+      if (sessionPin && await CryptoUtils.sha256(sessionPin, auth.pinSalt) === auth.pinHash) {
+        auth.wrappedMasterKey = await CryptoUtils.encrypt({ masterPassword: newPassword }, sessionPin, auth.pinSalt);
+      } else {
+        auth.wrappedMasterKey = null;
+      }
+    }
     await this.setKV('auth', auth);
     await this.setUnlocked(true, newPassword);
     return { success: true };

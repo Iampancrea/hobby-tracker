@@ -2,7 +2,7 @@
 
 ## Architecture
 - **Client Stack**: Vanilla JavaScript (ES6+), HTML5, CSS3 with CSS variables, Service Worker (`sw.js`). No external frontend frameworks or bundlers.
-- **Storage Layer**: Local-first IndexedDB (`HobbyTrackerVault` v1) with stores `kv` (auth config, sync config) and `state` (key `'main'`: habits, cells, notes, tasks, goals, thoughts, diary, quotes, tombstones).
+- **Storage Layer**: Local-first IndexedDB (`HobbyTrackerVault` v1) with stores `kv` (auth config, sync config) and `state` (key `'main'`: home, habits, cells, notes, tasks, goals, thoughts, diary, quotes, tombstones).
 - **Cryptography & Sync**: Web Crypto API (`AES-256-GCM` + `PBKDF2-SHA-256`, 100k iterations, 16-byte salt, 12-byte IV) client-side zero-knowledge encryption syncing to GitHub Private Gists (`hobby_tracker_vault.json.enc`).
 - **Server & Serving**: Node.js built-in HTTP server (`server.js`) serving static files from `public/` and optional REST API. Root files serve GitHub Pages native branch deployment.
 - **Dual Folder Discipline**: All client modifications must be synchronized identically across both root (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/`) and `public/`.
@@ -44,6 +44,7 @@
 | 32 | Warm Candlelit Dark Mode & Toggle | Aesthetic warm espresso/walnut dark mode with amber glow toggles across sidebar, topbars, login screen, and Settings swatch selector; includes full candlelit ruled leather-bound diary styling and zero-flash persistence | M10 | Feature |
 | 33 | Plans Master-Detail Workspace | Master-detail Plans view replacing legacy Goals board (`#view-plans`, `'goals'` aliased to `'plans'`) with Strategy & Rules, nested 1–7d Quick Goals (`parentId`), computed multi-unit progress, live Habit/Task linking & daily toggling, attached Thoughts, horizon/status filters, mobile back toggle, and orphan-safe delete cleanup | M11 | Feature |
 | 34 | Thoughts (Conclusions & Insights) | Write-first Thought composer with post-write optional title, tag, accent color (`default`/`amber`/`sage`/`rose`/`slate`), and Plan link; Re-read Spotlight (`markThoughtRead`, Next cycling); pinned-first + drag/touch reordering (`reorderThoughts`); collapsible preview/full cards, Expand/Collapse All, edit modal, and tombstone-aware encrypted sync | M11 | Feature |
+| 35 | Home Motivation Engine & Declutter | Default `#view-home` landing view featuring sequential character-by-character Living Identity Phrase fill (all-or-nothing `+1` full-day growth, custom chapter targets/phrases/start dates, per-habit `negativePenalty` subtraction on `missed`), Connecting Milestone Line (`1, 3, 7, 10, 15, 22, 32` + deterministic `7–10d` gaps, confetti + milestone quotes), one-tap Today's Habits check-in strip, slimmer `#top-quote-banner`, and collapsible Habits `#note-tray-bar` | M12 | Feature |
 
 ## Milestones
 | # | Name | Scope | Dependencies | Status |
@@ -60,6 +61,7 @@
 | M9 | Life Horizons Goals & Authentic Journal Polish | Quick/Mid/Long Goals view with milestones, compact top calendar ribbon, full-page ruled diary with margin line | M1-M8 | DONE |
 | M10 | Warm Candlelit Dark Mode | Tactile warm dark mode toggle across shell, login, and Settings; full candlelit espresso/walnut/sage theme | M1-M9 | DONE |
 | M11 | Plans Master-Detail & Thoughts Insights | Plans master-detail workspace, nested 1-7d quick goals, live habit/task linking, Thoughts write-first capture, Re-read Spotlight, drag reordering, sync & tombstones (`hobby-tracker-v3.8`) | M1-M10 | DONE |
+| M12 | Home Motivation Engine & Declutter | Default Home landing view (`#view-home`), sequential Living Identity Phrase fill & chapters, Connecting Milestone Line + confetti, per-habit negative growth penalties, Today check-in strip, slimmer quote bar & collapsible Note Tray (`hobby-tracker-v3.13`) | M1-M11 | DONE |
 
 ## Interface Contracts
 ### App Shell ↔ Views
@@ -74,7 +76,13 @@
 - `Views.renderHabits(options)`: Browser timeline renderer. `preserveScroll` keeps the date range and horizontal position after cell edits; `centerToday` scrolls today into view on first load. Without real layout (test DOM), it renders exactly 30 columns.
 - `Views.scrollHabitGridToDate(dateKey)`: Centres any date in the habit timeline, rebuilding the range when the date lies outside the loaded window.
 - `#habit-range-label` and `#habit-jump-date`: Show the loaded range and allow direct jumps; the range grows by 21-day chunks at either edge.
-- `Habit Object`: `{ id, name, icon, color, archived, createdAt, updatedAt }`. Color must be rendered on `.habit-icon` and `.cell-status.done`.
+- `Habit Object`: `{ id, name, icon, color, negativePenalty, archived, createdAt, updatedAt }`. Color must be rendered on `.habit-icon` and `.cell-status.done`; `negativePenalty` (> 0) subtracts configured points from Home phrase progress when marked `missed`.
+
+### Storage ↔ Home Motivation Engine
+- `state.home`: `{ phrase: string, targetDays: number, chapterStartDate: string|null, chapterNumber: number, completedChapters: Array, celebratedMilestones: number[], updatedAt: string|null }`.
+- `Storage.ensureHomeConfig()`, `updateHomeConfig(updates)`, `advanceHomeChapter(options)` (and matching `API.*` async wrappers): Manage chapter phrase, target net days, chapter start date, and chapter completion history, merged by `updatedAt` in `Sync.mergeStates(local, remote)`.
+- `Views.computeHomeProgress(state, todayStr)`: Computes chronological daily net score (all active habits `done` = `+1`, partial = `0`, `missed` on negative-growth habits subtracts `negativePenalty`, clamped `>= 0` each day), unbroken 100% streak from `chapterStartDate`, and sliding window along milestones (`[1, 3, 7, 10, 15, 22, 32]` + deterministic `7–10d` gaps).
+- `Views.renderHome(options)`: Default landing view on vault unlock (`App.currentViewName = 'home'`); renders Living Identity Phrase sequential character fill, Connecting Milestone Line with confetti (`Views.launchConfetti()`), and Today's Habits check-in strip.
 
 ### Storage ↔ Diary
 - `state.diary[date]`: `{ entry: string, tasks: Array<{ title: string, status: string }>, mood: string|null, updatedAt: string }`.

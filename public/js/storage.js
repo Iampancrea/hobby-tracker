@@ -43,6 +43,15 @@ const Storage = {
   // Initial default state
   defaultState: {
     config: {},
+    home: {
+      phrase: 'Becoming a greater version of yourself — for the children in yourself',
+      targetDays: 30,
+      chapterStartDate: null,
+      chapterNumber: 1,
+      completedChapters: [],
+      celebratedMilestones: [],
+      updatedAt: null
+    },
     habits: [],
     cells: {},
     notes: [],
@@ -364,6 +373,122 @@ const Storage = {
     return '#3fa34d';
   },
 
+  _sanitizePenalty(val) {
+    if (val === null || val === undefined || val === '') return 0;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return Math.round(Math.min(num, 1000) * 100) / 100;
+  },
+
+  _isValidDateKey(key) {
+    return typeof key === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(key);
+  },
+
+  _normalizeHomeState(rawHome = {}, fallbackDate = null) {
+    const base = this.defaultState.home;
+    const src = (rawHome && typeof rawHome === 'object') ? rawHome : {};
+    const phraseRaw = typeof src.phrase === 'string' ? src.phrase.trim() : '';
+    const targetRaw = Number(src.targetDays);
+    const chapterRaw = Number(src.chapterNumber);
+    const startKey = this._isValidDateKey(src.chapterStartDate) ? src.chapterStartDate : (fallbackDate || null);
+
+    const chapters = Array.isArray(src.completedChapters) ? src.completedChapters.filter(c => c && typeof c === 'object') : [];
+    const milestones = Array.isArray(src.celebratedMilestones)
+      ? Array.from(new Set(src.celebratedMilestones.map(Number).filter(n => Number.isInteger(n) && n > 0))).sort((a, b) => a - b)
+      : [];
+
+    return {
+      phrase: phraseRaw || base.phrase,
+      targetDays: (Number.isFinite(targetRaw) && targetRaw >= 1) ? Math.min(3650, Math.round(targetRaw)) : base.targetDays,
+      chapterStartDate: startKey,
+      chapterNumber: (Number.isInteger(chapterRaw) && chapterRaw >= 1) ? chapterRaw : 1,
+      completedChapters: chapters,
+      celebratedMilestones: milestones,
+      updatedAt: src.updatedAt || null
+    };
+  },
+
+  async ensureHomeConfig() {
+    const state = await this.getState();
+    const today = DateUtils.todayKey();
+    const hadStartDate = !!(state.home && this._isValidDateKey(state.home.chapterStartDate));
+    const normalized = this._normalizeHomeState(state.home, today);
+    if (!state.home || !hadStartDate) {
+      normalized.updatedAt = normalized.updatedAt || new Date().toISOString();
+      state.home = normalized;
+      await this.saveRawState(state);
+    }
+    return normalized;
+  },
+
+  async updateHomeConfig(updates = {}) {
+    const state = await this.getState();
+    const today = DateUtils.todayKey();
+    const current = this._normalizeHomeState(state.home, today);
+    const clean = { ...(updates || {}) };
+
+    if ('phrase' in clean) {
+      const p = typeof clean.phrase === 'string' ? clean.phrase.trim() : '';
+      if (!p) throw new Error('Identity phrase cannot be empty');
+      current.phrase = p;
+    }
+    if ('targetDays' in clean) {
+      const t = Number(clean.targetDays);
+      if (!Number.isFinite(t) || t < 1 || t > 3650) {
+        throw new Error('Target days must be between 1 and 3650');
+      }
+      current.targetDays = Math.round(t);
+    }
+    if ('chapterStartDate' in clean) {
+      if (!this._isValidDateKey(clean.chapterStartDate)) {
+        throw new Error('Invalid chapter start date');
+      }
+      current.chapterStartDate = clean.chapterStartDate > today ? today : clean.chapterStartDate;
+    }
+    if ('celebratedMilestones' in clean && Array.isArray(clean.celebratedMilestones)) {
+      current.celebratedMilestones = Array.from(
+        new Set(clean.celebratedMilestones.map(Number).filter(n => Number.isInteger(n) && n > 0))
+      ).sort((a, b) => a - b);
+    }
+
+    current.updatedAt = new Date().toISOString();
+    state.home = current;
+    await this.saveRawState(state);
+    return current;
+  },
+
+  async advanceHomeChapter(options = {}) {
+    const state = await this.getState();
+    const today = DateUtils.todayKey();
+    const current = this._normalizeHomeState(state.home, today);
+    const now = new Date().toISOString();
+
+    current.completedChapters.push({
+      chapterNumber: current.chapterNumber,
+      phrase: current.phrase,
+      targetDays: current.targetDays,
+      startDate: current.chapterStartDate || today,
+      completedAt: now
+    });
+
+    const nextPhrase = typeof options.phrase === 'string' && options.phrase.trim()
+      ? options.phrase.trim()
+      : current.phrase;
+    const nextTarget = Number(options.targetDays);
+
+    current.chapterNumber += 1;
+    current.phrase = nextPhrase;
+    if (Number.isFinite(nextTarget) && nextTarget >= 1 && nextTarget <= 3650) {
+      current.targetDays = Math.round(nextTarget);
+    }
+    current.chapterStartDate = today;
+    current.updatedAt = now;
+
+    state.home = current;
+    await this.saveRawState(state);
+    return current;
+  },
+
   // Habits
   async createHabit(habitData) {
     const state = await this.getState();
@@ -373,6 +498,7 @@ const Storage = {
       name: habitData.name,
       icon: habitData.icon || '●',
       color: this._sanitizeColor(habitData.color),
+      negativePenalty: this._sanitizePenalty(habitData.negativePenalty),
       archived: false,
       createdAt: now,
       updatedAt: now
@@ -389,6 +515,9 @@ const Storage = {
     const cleanUpdates = { ...updates };
     if ('color' in cleanUpdates) {
       cleanUpdates.color = this._sanitizeColor(cleanUpdates.color);
+    }
+    if ('negativePenalty' in cleanUpdates) {
+      cleanUpdates.negativePenalty = this._sanitizePenalty(cleanUpdates.negativePenalty);
     }
     Object.assign(habit, cleanUpdates, { updatedAt: new Date().toISOString() });
     await this.saveRawState(state);
@@ -1002,6 +1131,7 @@ const Storage = {
     const state = {
       ...baseDefaults,
       ...importedObj,
+      home: this._normalizeHomeState(importedObj.home),
       thoughts: Array.isArray(importedObj.thoughts) ? importedObj.thoughts : [],
       tombstones: {
         ...baseDefaults.tombstones,

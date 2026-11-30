@@ -1,6 +1,6 @@
 // Main app module for Hobby Tracker PWA
 const App = {
-  currentViewName: 'habits',
+  currentViewName: 'home',
   initialized: false,
 
   async init() {
@@ -251,6 +251,18 @@ const App = {
     document.getElementById('show-archived-habits').addEventListener('change', () => {
       Views.renderHabits({ preserveScroll: true });
     });
+
+    const toggleNoteTrayBtn = document.getElementById('toggle-note-tray-btn');
+    if (toggleNoteTrayBtn) {
+      let savedOpen = false;
+      try { savedOpen = localStorage.getItem('hobby_note_tray_open') === '1'; } catch (_) {}
+      Views.setNoteTrayOpen(savedOpen);
+      toggleNoteTrayBtn.addEventListener('click', () => {
+        const bar = document.getElementById('note-tray-bar');
+        const currentlyOpen = bar && bar.style.display !== 'none';
+        Views.setNoteTrayOpen(!currentlyOpen);
+      });
+    }
 
     // Tasks view controls
     const prevWeekTasks = document.getElementById('prev-week-tasks');
@@ -813,12 +825,23 @@ const App = {
     });
 
     // Habit Modal
+    const habitNegEnabled = document.getElementById('habit-negative-enabled');
+    const habitNegWrap = document.getElementById('habit-negative-penalty-wrap');
+    if (habitNegEnabled && habitNegWrap) {
+      habitNegEnabled.addEventListener('change', () => {
+        habitNegWrap.style.display = habitNegEnabled.checked ? 'block' : 'none';
+      });
+    }
+
     document.getElementById('save-habit-btn').addEventListener('click', async () => {
       const modal = document.getElementById('habit-modal');
       const habitId = modal.dataset.habitId;
       const name = document.getElementById('habit-name').value.trim();
       const icon = document.getElementById('habit-icon').value || '●';
       const color = document.getElementById('habit-color').value;
+      const negChecked = document.getElementById('habit-negative-enabled')?.checked;
+      const negRaw = Number(document.getElementById('habit-negative-penalty')?.value);
+      const negativePenalty = (negChecked && Number.isFinite(negRaw) && negRaw > 0) ? negRaw : 0;
 
       if (!name) {
         alert('Please enter a habit name');
@@ -827,13 +850,17 @@ const App = {
 
       try {
         if (habitId) {
-          await API.updateHabit(habitId, { name, icon, color });
+          await API.updateHabit(habitId, { name, icon, color, negativePenalty });
         } else {
-          await API.createHabit({ name, icon, color });
+          await API.createHabit({ name, icon, color, negativePenalty });
         }
         modal.style.display = 'none';
         await Views.loadState();
-        Views.renderHabits({ preserveScroll: true });
+        if (this.currentViewName === 'home') {
+          await Views.renderHome();
+        } else {
+          Views.renderHabits({ preserveScroll: true });
+        }
       } catch (e) {
         alert('Error: ' + e.message);
       }
@@ -848,7 +875,11 @@ const App = {
         await API.updateHabit(habitId, { archived: !habit.archived });
         modal.style.display = 'none';
         await Views.loadState();
-        Views.renderHabits({ preserveScroll: true });
+        if (this.currentViewName === 'home') {
+          await Views.renderHome();
+        } else {
+          Views.renderHabits({ preserveScroll: true });
+        }
       } catch (e) {
         alert('Error: ' + e.message);
       }
@@ -863,11 +894,63 @@ const App = {
         await API.deleteHabit(habitId);
         modal.style.display = 'none';
         await Views.loadState();
-        Views.renderHabits({ preserveScroll: true });
+        if (this.currentViewName === 'home') {
+          await Views.renderHome();
+        } else {
+          Views.renderHabits({ preserveScroll: true });
+        }
       } catch (e) {
         alert('Error: ' + e.message);
       }
     });
+
+    // Home Identity Modal
+    const homeModal = document.getElementById('home-modal');
+    if (homeModal) {
+      homeModal.querySelectorAll('.home-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const days = Number(btn.dataset.days) || 30;
+          const targetInput = document.getElementById('home-target-days-input');
+          if (targetInput) targetInput.value = days;
+          homeModal.querySelectorAll('.home-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      const homeCancelBtn = document.getElementById('home-modal-cancel-btn');
+      if (homeCancelBtn) {
+        homeCancelBtn.addEventListener('click', () => {
+          homeModal.style.display = 'none';
+        });
+      }
+
+      const saveHomeBtn = document.getElementById('save-home-btn');
+      if (saveHomeBtn) {
+        saveHomeBtn.addEventListener('click', async () => {
+          const phrase = (document.getElementById('home-phrase-input')?.value || '').trim();
+          const targetDays = Number(document.getElementById('home-target-days-input')?.value);
+          const chapterStartDate = document.getElementById('home-start-date-input')?.value;
+
+          if (!phrase) {
+            alert('Please enter your identity phrase');
+            return;
+          }
+          if (!Number.isFinite(targetDays) || targetDays < 1 || targetDays > 3650) {
+            alert('Target days must be between 1 and 3650');
+            return;
+          }
+
+          try {
+            const updates = { phrase, targetDays };
+            if (chapterStartDate) updates.chapterStartDate = chapterStartDate;
+            await API.updateHomeConfig(updates);
+            homeModal.style.display = 'none';
+            await Views.renderHome();
+          } catch (e) {
+            alert('Error: ' + e.message);
+          }
+        });
+      }
+    }
 
     // Task Modal
     document.getElementById('save-task-btn').addEventListener('click', async () => {
@@ -1381,7 +1464,7 @@ const App = {
     }
 
     // Initial render
-    this.switchView('habits');
+    this.switchView('home');
   },
 
   updateSyncUI(status, error = null) {
@@ -1515,6 +1598,7 @@ const App = {
 
     // Dynamic Document Title for Task Manager & Desktop Shell
     const titles = {
+      home: 'Home — Hobby Tracker',
       habits: 'Habits — Hobby Tracker',
       tasks: 'Tasks — Hobby Tracker',
       plans: 'Plans — Hobby Tracker',
@@ -1529,7 +1613,9 @@ const App = {
       Views.renderTopQuote();
     }
 
-    if (view === 'habits') {
+    if (view === 'home') {
+      if (typeof Views.renderHome === 'function') Views.renderHome();
+    } else if (view === 'habits') {
       Views.renderHabits(options.preserveHabitScroll
         ? { preserveScroll: true }
         : { centerToday: true });

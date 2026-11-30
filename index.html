@@ -148,7 +148,11 @@
       </div>
 
       <nav class="sidebar-nav">
-        <button class="nav-item active" data-view="habits">
+        <button class="nav-item active" data-view="home">
+          <span class="nav-icon">🏠</span>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" data-view="habits">
           <span class="nav-icon">📅</span>
           <span>Habits</span>
         </button>
@@ -230,8 +234,13 @@
         <button type="button" id="update-reload-btn" class="btn btn-small btn-primary" style="margin-left:auto;">Update Now</button>
       </div>
 
+      <!-- Home View (Motivation & Today Focus) -->
+      <div id="view-home" class="view active">
+        <div id="home-dashboard" class="home-dashboard"></div>
+      </div>
+
       <!-- Habits View -->
-      <div id="view-habits" class="view active">
+      <div id="view-habits" class="view">
         <div class="view-header">
           <div class="view-title-block">
             <h1>Daily Habits</h1>
@@ -249,14 +258,15 @@
         </div>
         <div class="habit-controls">
           <button id="add-habit-btn" class="btn btn-primary btn-small">+ Add Habit</button>
+          <button type="button" id="toggle-note-tray-btn" class="btn btn-secondary btn-small" aria-expanded="false">🏷️ Note Tray</button>
           <label class="toggle-label">
             <input type="checkbox" id="show-archived-habits">
             <span>Show archived</span>
           </label>
         </div>
 
-        <!-- Draggable Note Tray UI Palette -->
-        <div class="note-tray-bar" id="note-tray-bar">
+        <!-- Draggable Note Tray UI Palette (collapsed by default for calmer grid) -->
+        <div class="note-tray-bar" id="note-tray-bar" style="display:none;">
           <div class="note-tray-header">
             <span class="note-tray-title">🏷️ Note Tray:</span>
             <span class="note-tray-desc">Click or drag any note badge onto a day's cell to attach a note</span>
@@ -711,6 +721,16 @@
           <label for="habit-color">Color</label>
           <input type="color" id="habit-color" value="#3fa34d">
         </div>
+        <div class="input-group habit-negative-group">
+          <label class="toggle-label habit-negative-toggle">
+            <input type="checkbox" id="habit-negative-enabled">
+            <span>Negative growth on miss (guardrail habit)</span>
+          </label>
+          <div id="habit-negative-penalty-wrap" class="habit-negative-penalty-wrap" style="display:none;">
+            <label for="habit-negative-penalty">Points subtracted from phrase when marked missed (✗)</label>
+            <input type="number" id="habit-negative-penalty" min="0.5" max="1000" step="0.5" value="2">
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button id="archive-habit-btn" class="btn btn-secondary" style="display:none;">Archive</button>
@@ -847,6 +867,48 @@
       </div>
     </div>
   </div>
+
+  <!-- Home Identity Phrase & Chapter Modal -->
+  <div id="home-modal" class="modal" style="display:none;">
+    <div class="modal-content home-modal-content">
+      <div class="modal-header">
+        <h2 id="home-modal-title">Customize Identity Chapter</h2>
+        <button type="button" class="modal-close" id="home-modal-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="input-group">
+          <label for="home-phrase-input">Identity Phrase</label>
+          <textarea id="home-phrase-input" rows="2" placeholder="Becoming a greater version of yourself — for the children in yourself"></textarea>
+          <small class="field-hint">Fills left-to-right on every day you complete all habits.</small>
+        </div>
+        <div class="home-modal-row">
+          <div class="input-group">
+            <label for="home-target-days-input">Target Net Days</label>
+            <input type="number" id="home-target-days-input" min="1" max="3650" value="30">
+            <div class="home-target-presets" id="home-target-presets">
+              <button type="button" class="home-preset-btn" data-days="30">30d</button>
+              <button type="button" class="home-preset-btn" data-days="60">60d</button>
+              <button type="button" class="home-preset-btn" data-days="100">100d</button>
+            </div>
+          </div>
+          <div class="input-group">
+            <label for="home-start-date-input">Chapter Start Date</label>
+            <input type="date" id="home-start-date-input">
+          </div>
+        </div>
+        <div id="home-chapter-history-section" class="home-chapter-history" style="display:none;">
+          <div class="home-history-label">Completed Chapters</div>
+          <div id="home-chapter-history-list" class="home-history-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="home-modal-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="save-home-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="home-confetti-layer" class="home-confetti-layer" aria-hidden="true"></div>
 
   <!-- Core Modules -->
   <script src="./js/crypto.js"></script>

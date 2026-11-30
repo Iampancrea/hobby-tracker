@@ -364,6 +364,38 @@ const Sync = {
         lastReadAt: th.lastReadAt || null
       }));
 
+    // 10. Merge Home motivation config
+    const localHome = (local.home && typeof local.home === 'object') ? local.home : {};
+    const remoteHome = (remote.home && typeof remote.home === 'object') ? remote.home : {};
+    const localHomeTime = new Date(localHome.updatedAt || 0).getTime();
+    const remoteHomeTime = new Date(remoteHome.updatedAt || 0).getTime();
+    const homeWinner = remoteHomeTime > localHomeTime ? remoteHome : localHome;
+    const homeFallback = remoteHomeTime > localHomeTime ? localHome : remoteHome;
+
+    const chapterMap = new Map();
+    [...(localHome.completedChapters || []), ...(remoteHome.completedChapters || [])].forEach(ch => {
+      if (!ch || typeof ch !== 'object') return;
+      const key = `${ch.chapterNumber || 1}|${ch.completedAt || ch.startDate || ''}`;
+      if (!chapterMap.has(key)) chapterMap.set(key, ch);
+    });
+
+    const winnerMilestones = Array.isArray(homeWinner.celebratedMilestones)
+      ? homeWinner.celebratedMilestones
+      : (Array.isArray(homeFallback.celebratedMilestones) ? homeFallback.celebratedMilestones : []);
+    const mergedMilestones = (localHomeTime === remoteHomeTime)
+      ? Array.from(new Set([...(localHome.celebratedMilestones || []), ...(remoteHome.celebratedMilestones || [])]))
+      : Array.from(new Set(winnerMilestones));
+
+    merged.home = {
+      phrase: (homeWinner.phrase || homeFallback.phrase || 'Becoming a greater version of yourself — for the children in yourself'),
+      targetDays: Number(homeWinner.targetDays || homeFallback.targetDays) || 30,
+      chapterStartDate: homeWinner.chapterStartDate || homeFallback.chapterStartDate || null,
+      chapterNumber: Number(homeWinner.chapterNumber || homeFallback.chapterNumber) || 1,
+      completedChapters: Array.from(chapterMap.values()).sort((a, b) => (a.chapterNumber || 0) - (b.chapterNumber || 0)),
+      celebratedMilestones: mergedMilestones.map(Number).filter(n => Number.isInteger(n) && n > 0).sort((a, b) => a - b),
+      updatedAt: homeWinner.updatedAt || homeFallback.updatedAt || null
+    };
+
     merged.lastModifiedAt = new Date().toISOString();
     return merged;
   },

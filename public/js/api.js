@@ -28,6 +28,19 @@ const API = {
     return Storage.getState();
   },
 
+  // Home
+  async ensureHomeConfig() {
+    return Storage.ensureHomeConfig();
+  },
+
+  async updateHomeConfig(updates) {
+    return Storage.updateHomeConfig(updates);
+  },
+
+  async advanceHomeChapter(options) {
+    return Storage.advanceHomeChapter(options);
+  },
+
   // Habits
   async createHabit(habit) {
     return Storage.createHabit(habit);

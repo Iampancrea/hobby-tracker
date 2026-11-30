@@ -797,6 +797,9 @@ const Views = {
     const nameInput = document.getElementById('habit-name');
     const iconInput = document.getElementById('habit-icon');
     const colorInput = document.getElementById('habit-color');
+    const negEnabled = document.getElementById('habit-negative-enabled');
+    const negWrap = document.getElementById('habit-negative-penalty-wrap');
+    const negInput = document.getElementById('habit-negative-penalty');
     const archiveBtn = document.getElementById('archive-habit-btn');
     const deleteBtn = document.getElementById('delete-habit-btn');
 
@@ -804,10 +807,14 @@ const Views = {
       const habit = this.state.habits.find(h => h.id === habitId);
       if (!habit) return;
 
+      const penalty = Number(habit.negativePenalty) || 0;
       title.textContent = 'Edit Habit';
       nameInput.value = habit.name;
       iconInput.value = habit.icon;
       colorInput.value = habit.color || '#3fa34d';
+      if (negEnabled) negEnabled.checked = penalty > 0;
+      if (negInput) negInput.value = penalty > 0 ? penalty : 2;
+      if (negWrap) negWrap.style.display = penalty > 0 ? 'block' : 'none';
       archiveBtn.style.display = 'inline-flex';
       archiveBtn.textContent = habit.archived ? 'Unarchive' : 'Archive';
       deleteBtn.style.display = 'inline-flex';
@@ -817,6 +824,9 @@ const Views = {
       nameInput.value = '';
       iconInput.value = '●';
       colorInput.value = '#3fa34d';
+      if (negEnabled) negEnabled.checked = false;
+      if (negInput) negInput.value = 2;
+      if (negWrap) negWrap.style.display = 'none';
       archiveBtn.style.display = 'none';
       deleteBtn.style.display = 'none';
       modal.dataset.habitId = '';
@@ -2530,6 +2540,624 @@ const Views = {
     if (bodyInput && typeof bodyInput.focus === 'function') {
       bodyInput.focus();
     }
+  },
+
+  // --- Home View (Living Identity Phrase, Connecting Milestone Line & Today Check-In) ---
+  HOME_MILESTONE_BASE: [1, 3, 7, 10, 15, 22, 32],
+  HOME_MILESTONE_GAPS: [8, 9, 7, 10, 8, 9, 10, 7, 9, 8],
+  _celebratedChapterNum: null,
+  _confettiTimer: null,
+
+  getHomeMilestones(maxDay = 120) {
+    const milestones = [...this.HOME_MILESTONE_BASE];
+    let current = milestones[milestones.length - 1];
+    let idx = 0;
+    const limit = Math.max(40, Number(maxDay) || 120);
+    while (current <= limit + 25 && milestones.length < 250) {
+      current += this.HOME_MILESTONE_GAPS[idx % this.HOME_MILESTONE_GAPS.length];
+      milestones.push(current);
+      idx++;
+    }
+    return milestones;
+  },
+
+  getMilestoneMessage(day) {
+    const curated = {
+      1: 'Day 1 locked in. Your past self was begging for you to do this.',
+      3: 'Three days straight. Momentum is no longer an accident.',
+      7: 'One full week unbroken. Your past self was begging for you to do this — and you showed up.',
+      10: 'Day 10 unlocked. Discipline is quietly replacing negotiation.',
+      15: 'Fifteen days in a row. This is becoming who you are, not something you try.',
+      22: 'Twenty-two days straight. New wiring is taking hold.',
+      32: 'Past the 30-day wall. Keep walking the line — the noise cannot touch a real streak.'
+    };
+    if (curated[day]) return curated[day];
+    const rotating = [
+      'Your past self was begging for you to do this. Look at you keeping the promise.',
+      'Another milestone along the chain. Quiet days build an unshakeable life.',
+      'You did not negotiate with the easy exit. Keep stacking days.',
+      'Consistency this steady changes what you believe about yourself.'
+    ];
+    return rotating[day % rotating.length];
+  },
+
+  formatHomeNumber(val) {
+    const rounded = Math.round((Number(val) || 0) * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
+  },
+
+  formatIdentityPhraseHtml(phrase, percent) {
+    const text = String(phrase || '');
+    const chars = Array.from(text);
+    const nonSpaceTotal = chars.filter(ch => !/\s/.test(ch)).length;
+    const clampedPct = Math.max(0, Math.min(100, Number(percent) || 0));
+    const exactLit = (clampedPct / 100) * nonSpaceTotal;
+    const fullLit = Math.floor(exactLit);
+    const partialPct = Math.round((exactLit - fullLit) * 100);
+
+    let nonSpaceSeen = 0;
+    return text.split(/(\s+)/).map(token => {
+      if (!token) return '';
+      if (/^\s+$/.test(token)) return this.escapeHtml(token);
+      const wordChars = Array.from(token).map(ch => {
+        const idx = nonSpaceSeen++;
+        let cls = 'phrase-char';
+        let styleAttr = '';
+        if (idx < fullLit) {
+          cls += ' is-lit';
+        } else if (idx === fullLit && partialPct > 0 && clampedPct > 0 && clampedPct < 100) {
+          cls += ' is-partial';
+          styleAttr = ` style="--char-pct: ${partialPct}%;"`;
+        }
+        return `<span class="${cls}"${styleAttr}>${this.escapeHtml(ch)}</span>`;
+      }).join('');
+      return `<span class="phrase-word">${wordChars}</span>`;
+    }).join('');
+  },
+
+  _getNormalizedHome(state, todayStr) {
+    if (typeof Storage !== 'undefined' && typeof Storage._normalizeHomeState === 'function') {
+      return Storage._normalizeHomeState(state && state.home, todayStr);
+    }
+    const raw = (state && state.home) || {};
+    return {
+      phrase: (raw.phrase || 'Becoming a greater version of yourself — for the children in yourself').trim(),
+      targetDays: Math.max(1, Number(raw.targetDays) || 30),
+      chapterStartDate: raw.chapterStartDate || todayStr,
+      chapterNumber: Math.max(1, Number(raw.chapterNumber) || 1),
+      completedChapters: Array.isArray(raw.completedChapters) ? raw.completedChapters : [],
+      celebratedMilestones: Array.isArray(raw.celebratedMilestones) ? raw.celebratedMilestones : [],
+      updatedAt: raw.updatedAt || null
+    };
+  },
+
+  computeHomeProgress(state = this.state, todayStr = DateUtils.todayKey()) {
+    const safeState = state || {};
+    const home = this._getNormalizedHome(safeState, todayStr);
+    const startKey = home.chapterStartDate && home.chapterStartDate <= todayStr ? home.chapterStartDate : todayStr;
+    const allHabits = Array.isArray(safeState.habits) ? safeState.habits : [];
+    const activeHabits = allHabits.filter(h => h && !h.archived);
+    const cells = safeState.cells || {};
+
+    const habitStartKey = new Map();
+    activeHabits.forEach(h => {
+      let earliest = h.createdAt ? DateUtils.toKey(new Date(h.createdAt)) : startKey;
+      const prefix = `${h.id}|`;
+      for (const [key, cell] of Object.entries(cells)) {
+        if (key.startsWith(prefix) && cell && cell.status && cell.status !== 'empty') {
+          const d = cell.date || key.slice(prefix.length);
+          if (d && d < earliest) earliest = d;
+        }
+      }
+      habitStartKey.set(h.id, earliest);
+    });
+
+    const habitsForDate = (dateKey) => activeHabits.filter(h => habitStartKey.get(h.id) <= dateKey);
+
+    const isPerfectDate = (dateKey) => {
+      const list = habitsForDate(dateKey);
+      if (list.length === 0) return false;
+      return list.every(h => {
+        const cell = cells[`${h.id}|${dateKey}`];
+        return cell && cell.status === 'done';
+      });
+    };
+
+    const hasMissedDate = (dateKey) => {
+      const list = habitsForDate(dateKey);
+      return list.some(h => {
+        const cell = cells[`${h.id}|${dateKey}`];
+        return cell && cell.status === 'missed';
+      });
+    };
+
+    // Chronological daily score (clamped at 0 each day so early slips don't create hidden debt)
+    let rawNetScore = 0;
+    let totalPerfectDays = 0;
+    let totalPenaltyPoints = 0;
+    let todayMissedPenalty = 0;
+
+    const dates = this.getDatesBetween(startKey, todayStr);
+    dates.forEach(dateKey => {
+      const list = habitsForDate(dateKey);
+      const dayGain = isPerfectDate(dateKey) ? 1 : 0;
+      if (dayGain > 0) totalPerfectDays++;
+
+      let dayPenalty = 0;
+      list.forEach(h => {
+        const penalty = Number(h.negativePenalty) || 0;
+        if (penalty > 0) {
+          const cell = cells[`${h.id}|${dateKey}`];
+          if (cell && cell.status === 'missed') {
+            dayPenalty += penalty;
+          }
+        }
+      });
+
+      totalPenaltyPoints += dayPenalty;
+      if (dateKey === todayStr) todayMissedPenalty = dayPenalty;
+      rawNetScore = Math.max(0, Math.round((rawNetScore + dayGain - dayPenalty) * 100) / 100);
+    });
+
+    const targetDays = Math.max(1, Number(home.targetDays) || 30);
+    const displayScore = Math.min(targetDays, rawNetScore);
+    const percent = Math.min(100, Math.max(0, Math.round((displayScore / targetDays) * 1000) / 10));
+    const chapterComplete = rawNetScore >= targetDays;
+
+    // Unbroken consecutive 100% streak from chapterStartDate up through today
+    let streak = 0;
+    if (activeHabits.length > 0 && startKey <= todayStr) {
+      let cursor = todayStr;
+      if (isPerfectDate(todayStr)) {
+        streak++;
+        cursor = DateUtils.addDays(todayStr, -1);
+        while (cursor >= startKey && isPerfectDate(cursor)) {
+          streak++;
+          cursor = DateUtils.addDays(cursor, -1);
+        }
+      } else if (!hasMissedDate(todayStr)) {
+        cursor = DateUtils.addDays(todayStr, -1);
+        while (cursor >= startKey && isPerfectDate(cursor)) {
+          streak++;
+          cursor = DateUtils.addDays(cursor, -1);
+        }
+      }
+    }
+
+    const allMilestones = this.getHomeMilestones(Math.max(streak, 32));
+    let currentMilestone = null;
+    let nextMilestone = allMilestones[0];
+    let nextIdx = 0;
+    for (let i = 0; i < allMilestones.length; i++) {
+      if (streak >= allMilestones[i]) {
+        currentMilestone = allMilestones[i];
+      } else {
+        nextMilestone = allMilestones[i];
+        nextIdx = i;
+        break;
+      }
+    }
+
+    // Sliding window of 5 nodes + 1 left anchor so track alignment is exact
+    const windowSize = 5;
+    const windowStartIdx = Math.max(0, Math.min(nextIdx - 2, allMilestones.length - windowSize));
+    const windowDays = allMilestones.slice(windowStartIdx, windowStartIdx + windowSize);
+    const anchorStart = windowStartIdx === 0 ? 0 : allMilestones[windowStartIdx - 1];
+    const trackPoints = [anchorStart, ...windowDays];
+
+    let railPercent = 0;
+    if (streak <= anchorStart) {
+      railPercent = 0;
+    } else if (streak >= trackPoints[trackPoints.length - 1]) {
+      railPercent = 100;
+    } else {
+      for (let k = 0; k < trackPoints.length - 1; k++) {
+        const a = trackPoints[k];
+        const b = trackPoints[k + 1];
+        if (streak >= a && streak <= b) {
+          const frac = (b > a) ? (streak - a) / (b - a) : 1;
+          railPercent = Math.round((((k + frac) / (trackPoints.length - 1)) * 100) * 10) / 10;
+          break;
+        }
+      }
+    }
+
+    const todayHabits = activeHabits.map(h => {
+      const cell = cells[`${h.id}|${todayStr}`] || {};
+      return {
+        ...h,
+        todayStatus: cell.status || 'empty',
+        streak: this.calculateStreak(h.id),
+        negativePenalty: Number(h.negativePenalty) || 0
+      };
+    });
+    const todayDoneCount = todayHabits.filter(h => h.todayStatus === 'done').length;
+    const todayTotalCount = todayHabits.length;
+    const todayIsPerfect = todayTotalCount > 0 && todayDoneCount === todayTotalCount;
+
+    return {
+      home,
+      todayStr,
+      activeHabits,
+      todayHabits,
+      todayDoneCount,
+      todayTotalCount,
+      todayMissedPenalty,
+      todayIsPerfect,
+      rawNetScore,
+      displayScore,
+      targetDays,
+      percent,
+      chapterComplete,
+      totalPerfectDays,
+      totalPenaltyPoints,
+      streak,
+      allMilestones,
+      windowDays,
+      anchorStart,
+      railPercent,
+      currentMilestone,
+      nextMilestone,
+      daysToNext: Math.max(0, nextMilestone - streak)
+    };
+  },
+
+  launchConfetti() {
+    if (typeof document === 'undefined') return;
+    const layer = document.getElementById('home-confetti-layer');
+    if (!layer || typeof document.createElement !== 'function') return;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      } catch (_) {}
+    }
+
+    clearTimeout(this._confettiTimer);
+    layer.innerHTML = '';
+    const palette = ['#3fa34d', '#e5a952', '#4eb85d', '#f59e0b', '#ec4899', '#38bdf8'];
+    const count = 34;
+
+    for (let i = 0; i < count; i++) {
+      const piece = document.createElement('span');
+      piece.className = 'home-confetti-piece';
+      const x = 10 + Math.random() * 80;
+      const driftX = (Math.random() - 0.5) * 220;
+      const fallY = 260 + Math.random() * 340;
+      const rot = Math.round((Math.random() - 0.5) * 720);
+      const delay = Math.round(Math.random() * 240);
+      const color = palette[i % palette.length];
+      piece.style.left = `${x}%`;
+      piece.style.backgroundColor = color;
+      piece.style.setProperty('--tx', `${Math.round(driftX)}px`);
+      piece.style.setProperty('--ty', `${Math.round(fallY)}px`);
+      piece.style.setProperty('--rot', `${rot}deg`);
+      piece.style.animationDelay = `${delay}ms`;
+      layer.appendChild(piece);
+    }
+
+    this._confettiTimer = setTimeout(() => {
+      if (layer) layer.innerHTML = '';
+    }, 2000);
+  },
+
+  setNoteTrayOpen(open) {
+    const bar = document.getElementById('note-tray-bar');
+    const btn = document.getElementById('toggle-note-tray-btn');
+    const isOpen = !!open;
+    if (bar) bar.style.display = isOpen ? 'flex' : 'none';
+    if (btn) {
+      btn.setAttribute('aria-expanded', String(isOpen));
+      btn.classList.toggle('active', isOpen);
+    }
+    try {
+      localStorage.setItem('hobby_note_tray_open', isOpen ? '1' : '0');
+    } catch (_) {}
+  },
+
+  openHomeModal() {
+    const modal = document.getElementById('home-modal');
+    if (!modal) return;
+    const todayStr = DateUtils.todayKey();
+    const home = this._getNormalizedHome(this.state, todayStr);
+
+    const phraseInput = document.getElementById('home-phrase-input');
+    const targetInput = document.getElementById('home-target-days-input');
+    const startInput = document.getElementById('home-start-date-input');
+    const historySec = document.getElementById('home-chapter-history-section');
+    const historyList = document.getElementById('home-chapter-history-list');
+
+    if (phraseInput) phraseInput.value = home.phrase || '';
+    if (targetInput) targetInput.value = home.targetDays || 30;
+    if (startInput) {
+      startInput.value = home.chapterStartDate || todayStr;
+      startInput.max = todayStr;
+    }
+
+    modal.querySelectorAll('.home-preset-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.dataset.days) === Number(home.targetDays));
+    });
+
+    if (historySec && historyList) {
+      const chapters = home.completedChapters || [];
+      if (chapters.length > 0) {
+        historySec.style.display = 'block';
+        historyList.innerHTML = chapters.slice().reverse().map(ch => `
+          <div class="home-history-item">
+            <span class="home-history-ch">Chapter ${ch.chapterNumber || 1}</span>
+            <span class="home-history-phrase">"${this.escapeHtml(ch.phrase || '')}"</span>
+            <span class="home-history-meta">${ch.targetDays || 30}d</span>
+          </div>
+        `).join('');
+      } else {
+        historySec.style.display = 'none';
+        historyList.innerHTML = '';
+      }
+    }
+
+    modal.style.display = 'flex';
+  },
+
+  async renderHome(options = {}) {
+    const container = document.getElementById('home-dashboard');
+    if (!container) return;
+
+    await this.loadState();
+    if (this.state && (!this.state.home || !this.state.home.chapterStartDate)) {
+      if (typeof API.ensureHomeConfig === 'function') {
+        this.state.home = await API.ensureHomeConfig();
+      }
+    }
+
+    const metrics = this.computeHomeProgress(this.state);
+    const { home } = metrics;
+
+    // Sync celebrated milestone tracking & fire confetti once per newly reached milestone
+    const existingCelebrated = Array.isArray(home.celebratedMilestones) ? home.celebratedMilestones : [];
+    const prunedCelebrated = existingCelebrated.filter(d => d <= metrics.streak);
+    let shouldCelebrate = false;
+    let celebratedMilestoneDay = null;
+
+    if (metrics.currentMilestone && !prunedCelebrated.includes(metrics.currentMilestone)) {
+      celebratedMilestoneDay = metrics.currentMilestone;
+      prunedCelebrated.push(metrics.currentMilestone);
+      prunedCelebrated.sort((a, b) => a - b);
+      shouldCelebrate = true;
+    }
+
+    const changedMilestones =
+      prunedCelebrated.length !== existingCelebrated.length ||
+      prunedCelebrated.some((v, idx) => v !== existingCelebrated[idx]);
+
+    if (changedMilestones && typeof API.updateHomeConfig === 'function') {
+      try {
+        this.state.home = await API.updateHomeConfig({ celebratedMilestones: prunedCelebrated });
+      } catch (_) {}
+    }
+
+    if (metrics.chapterComplete && this._celebratedChapterNum !== home.chapterNumber && options.allowCelebrate) {
+      this._celebratedChapterNum = home.chapterNumber;
+      shouldCelebrate = true;
+    }
+
+    if (shouldCelebrate && options.allowCelebrate !== false) {
+      this.launchConfetti();
+    }
+
+    const startMeta = home.chapterStartDate ? this.formatDate(home.chapterStartDate) : null;
+    const startLabel = startMeta ? `${startMeta.month} ${startMeta.dayNum}` : 'Today';
+
+    let statusPillHtml = '';
+    if (metrics.todayMissedPenalty > 0) {
+      statusPillHtml = `<span class="home-status-pill is-penalty">-${this.formatHomeNumber(metrics.todayMissedPenalty)} today setback</span>`;
+    } else if (metrics.todayIsPerfect) {
+      statusPillHtml = '<span class="home-status-pill is-complete">All habits done today (+1)</span>';
+    } else if (metrics.todayTotalCount > 0) {
+      statusPillHtml = `<span class="home-status-pill">${metrics.todayDoneCount} of ${metrics.todayTotalCount} done today</span>`;
+    } else {
+      statusPillHtml = '<span class="home-status-pill">Add a habit to start filling</span>';
+    }
+
+    const chapterBannerHtml = metrics.chapterComplete
+      ? `<div class="home-chapter-complete-bar">
+          <div class="home-chapter-complete-text">
+            <strong>Chapter ${home.chapterNumber} filled.</strong> You put in ${this.formatHomeNumber(metrics.rawNetScore)} net days of work.
+          </div>
+          <button type="button" id="home-advance-chapter-btn" class="btn btn-primary btn-small">Start Chapter ${home.chapterNumber + 1}</button>
+        </div>`
+      : '';
+
+    const nodesHtml = [
+      `<div class="chain-node chain-anchor ${metrics.streak >= metrics.anchorStart ? 'reached' : ''}">
+        <span class="chain-dot">${metrics.anchorStart === 0 ? '•' : '✓'}</span>
+        <span class="chain-label">${metrics.anchorStart === 0 ? 'Start' : `Day ${metrics.anchorStart}`}</span>
+      </div>`,
+      ...metrics.windowDays.map(day => {
+        const reached = metrics.streak >= day;
+        const isNext = metrics.nextMilestone === day;
+        return `
+          <div class="chain-node ${reached ? 'reached' : ''} ${isNext ? 'is-next' : ''}" data-milestone-day="${day}">
+            <span class="chain-dot">${reached ? '✓' : day}</span>
+            <span class="chain-label">Day ${day}</span>
+          </div>
+        `;
+      })
+    ].join('');
+
+    const milestoneUnlockHtml = (celebratedMilestoneDay || metrics.currentMilestone)
+      ? `<div class="home-milestone-callout ${celebratedMilestoneDay ? 'is-fresh' : ''}">
+          <span class="home-milestone-tag">Day ${celebratedMilestoneDay || metrics.currentMilestone} Unlocked</span>
+          <p class="home-milestone-msg">${this.escapeHtml(this.getMilestoneMessage(celebratedMilestoneDay || metrics.currentMilestone))}</p>
+        </div>`
+      : `<div class="home-milestone-callout is-starter">
+          <span class="home-milestone-tag">Next: Day ${metrics.nextMilestone}</span>
+          <p class="home-milestone-msg">Complete all habits today to ignite Day 1 — your past self was begging for you to do this.</p>
+        </div>`;
+
+    const todayListHtml = metrics.todayHabits.length === 0
+      ? `<div class="home-empty-habits">
+          <p>No habits yet. Add your daily habits to start lighting up the phrase and chain.</p>
+          <button type="button" id="home-empty-add-habit-btn" class="btn btn-primary btn-small">+ Add First Habit</button>
+        </div>`
+      : metrics.todayHabits.map(h => {
+          const color = h.color || '#3fa34d';
+          const isDone = h.todayStatus === 'done';
+          const isMissed = h.todayStatus === 'missed';
+          const penaltyChip = h.negativePenalty > 0
+            ? `<span class="home-habit-guardrail" title="Guardrail habit: marking missed subtracts ${this.formatHomeNumber(h.negativePenalty)} from your phrase">-${this.formatHomeNumber(h.negativePenalty)} on miss</span>`
+            : '';
+          return `
+            <div class="home-habit-row ${isDone ? 'is-done' : ''} ${isMissed ? 'is-missed' : ''}" data-habit-id="${this.escapeHtml(h.id)}" style="--habit-color: ${this.escapeHtml(color)}">
+              <div class="home-habit-main" title="Click to edit habit">
+                <span class="home-habit-accent" style="background: ${this.escapeHtml(color)};"></span>
+                <span class="home-habit-icon" style="color: ${this.escapeHtml(color)};">${this.escapeHtml(h.icon || '●')}</span>
+                <span class="home-habit-name">${this.escapeHtml(h.name)}</span>
+                ${penaltyChip}
+                <span class="home-habit-streak ${h.streak > 0 ? 'active' : ''}">🔥 ${h.streak}</span>
+              </div>
+              <div class="home-habit-actions">
+                <button type="button" class="home-habit-done-btn ${isDone ? 'active' : ''}" data-habit-id="${this.escapeHtml(h.id)}" aria-pressed="${isDone}">
+                  ${isDone ? '✓ Done' : '✓'}
+                </button>
+                <button type="button" class="home-habit-miss-btn ${isMissed ? 'active' : ''}" data-habit-id="${this.escapeHtml(h.id)}" aria-pressed="${isMissed}" title="Mark missed today">
+                  ✗
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+    container.innerHTML = `
+      <section class="home-hero-card">
+        <div class="home-hero-top">
+          <div class="home-hero-meta">
+            <span class="home-chapter-pill">Chapter ${home.chapterNumber}</span>
+            <span class="home-start-meta">Started ${this.escapeHtml(startLabel)}</span>
+          </div>
+          <button type="button" id="home-edit-btn" class="btn btn-secondary btn-small">Edit Phrase</button>
+        </div>
+
+        <h1 id="home-identity-phrase" class="home-identity-phrase">${this.formatIdentityPhraseHtml(home.phrase, metrics.percent)}</h1>
+
+        <div class="home-progress-track" role="progressbar" aria-valuenow="${Math.round(metrics.percent)}" aria-valuemin="0" aria-valuemax="100">
+          <div class="home-progress-fill" style="width: ${metrics.percent}%;"></div>
+        </div>
+
+        <div class="home-hero-footer">
+          <span class="home-score-readout">
+            <strong>${this.formatHomeNumber(metrics.displayScore)} / ${metrics.targetDays}</strong> net days
+            <span class="home-score-pct">(${metrics.percent}%)</span>
+          </span>
+          ${statusPillHtml}
+        </div>
+        ${chapterBannerHtml}
+      </section>
+
+      <section class="home-chain-card">
+        <div class="home-chain-header">
+          <div>
+            <span class="home-section-kicker">Connecting Line</span>
+            <h2 class="home-chain-title">${metrics.streak}-Day Unbroken Run</h2>
+          </div>
+          <span class="home-next-unlock">Next unlock: Day ${metrics.nextMilestone} (${metrics.daysToNext}d away)</span>
+        </div>
+
+        <div class="home-chain-track-wrap">
+          <div class="home-chain-rail">
+            <div class="home-chain-rail-fill" style="width: ${metrics.railPercent}%;"></div>
+          </div>
+          <div class="home-chain-nodes">
+            ${nodesHtml}
+          </div>
+        </div>
+
+        ${milestoneUnlockHtml}
+      </section>
+
+      <section class="home-today-card">
+        <div class="home-today-header">
+          <div class="home-today-title-group">
+            <h2>Today's Habits</h2>
+            <span class="home-today-count">${metrics.todayDoneCount} / ${metrics.todayTotalCount}</span>
+          </div>
+          <div class="home-today-actions">
+            <button type="button" id="home-add-habit-btn" class="btn btn-primary btn-small">+ Add Habit</button>
+            <button type="button" id="home-open-habits-btn" class="btn btn-secondary btn-small">30-Day Grid →</button>
+          </div>
+        </div>
+        <div class="home-today-list">
+          ${todayListHtml}
+        </div>
+      </section>
+    `;
+
+    // Bind Home interactive events
+    const editBtn = document.getElementById('home-edit-btn');
+    if (editBtn) editBtn.addEventListener('click', () => this.openHomeModal());
+
+    const advanceBtn = document.getElementById('home-advance-chapter-btn');
+    if (advanceBtn) {
+      advanceBtn.addEventListener('click', async () => {
+        try {
+          await API.advanceHomeChapter();
+          this._celebratedChapterNum = null;
+          await this.renderHome();
+        } catch (e) {
+          alert('Error: ' + e.message);
+        }
+      });
+    }
+
+    const addHabitBtn = document.getElementById('home-add-habit-btn') || document.getElementById('home-empty-add-habit-btn');
+    if (addHabitBtn) {
+      addHabitBtn.addEventListener('click', () => this.openHabitModal());
+    }
+    const emptyAddHabitBtn = document.getElementById('home-empty-add-habit-btn');
+    if (emptyAddHabitBtn && emptyAddHabitBtn !== addHabitBtn) {
+      emptyAddHabitBtn.addEventListener('click', () => this.openHabitModal());
+    }
+
+    const openGridBtn = document.getElementById('home-open-habits-btn');
+    if (openGridBtn) {
+      openGridBtn.addEventListener('click', () => {
+        if (typeof App !== 'undefined' && typeof App.switchView === 'function') {
+          App.switchView('habits');
+        }
+      });
+    }
+
+    container.querySelectorAll('.home-habit-main').forEach(mainEl => {
+      mainEl.addEventListener('click', () => {
+        const row = mainEl.closest('.home-habit-row');
+        const habitId = row && row.dataset.habitId;
+        if (habitId) this.openHabitModal(habitId);
+      });
+    });
+
+    container.querySelectorAll('.home-habit-done-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const habitId = btn.dataset.habitId;
+        if (!habitId) return;
+        const today = DateUtils.todayKey();
+        const cur = (this.state.cells && this.state.cells[`${habitId}|${today}`]?.status) || 'empty';
+        const nextStatus = cur === 'done' ? 'empty' : 'done';
+        await API.updateCell(habitId, today, { status: nextStatus });
+        await this.renderHome({ allowCelebrate: true });
+      });
+    });
+
+    container.querySelectorAll('.home-habit-miss-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const habitId = btn.dataset.habitId;
+        if (!habitId) return;
+        const today = DateUtils.todayKey();
+        const cur = (this.state.cells && this.state.cells[`${habitId}|${today}`]?.status) || 'empty';
+        const nextStatus = cur === 'missed' ? 'empty' : 'missed';
+        await API.updateCell(habitId, today, { status: nextStatus });
+        await this.renderHome({ allowCelebrate: false });
+      });
+    });
   },
 
   escapeHtml(text) {

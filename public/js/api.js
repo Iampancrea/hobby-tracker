@@ -110,6 +110,22 @@ const API = {
     return Storage.toggleGoalMilestone(id, index);
   },
 
+  async addPlanMilestone(planId, text) {
+    return Storage.addPlanMilestone(planId, text);
+  },
+
+  async deletePlanMilestone(planId, milestoneId) {
+    return Storage.deletePlanMilestone(planId, milestoneId);
+  },
+
+  async linkTaskToMilestone(planId, milestoneId, taskId) {
+    return Storage.linkTaskToMilestone(planId, milestoneId, taskId);
+  },
+
+  async unlinkTaskFromMilestone(planId, milestoneId, taskId) {
+    return Storage.unlinkTaskFromMilestone(planId, milestoneId, taskId);
+  },
+
   async deleteGoal(id) {
     return Storage.deleteGoal(id);
   },

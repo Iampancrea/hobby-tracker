@@ -13,6 +13,9 @@ const Views = {
   currentThoughtSearch: '',
   spotlightThoughtId: null,
   expandedThoughtIds: new Set(),
+  expandedMilestoneIds: new Set(),
+  expandedPlanDrawers: new Set(),
+  milestoneLinkTaskOpenId: null,
   _activeQuote: null,
 
   // Infinite habit timeline state
@@ -1453,26 +1456,41 @@ const Views = {
 
     const milestones = Array.isArray(plan.milestones) ? plan.milestones : [];
     const childGoals = allGoals.filter(g => g.parentId === plan.id && g.status !== 'archived');
-    const totalUnits = milestones.length + childGoals.length;
+    const milestoneIds = new Set(milestones.map(m => m.id).filter(Boolean));
+
+    const getChildFraction = (cg) => {
+      if (cg.status === 'completed') return 1;
+      if (Array.isArray(cg.milestones) && cg.milestones.length > 0) {
+        return cg.milestones.filter(m => m.done).length / cg.milestones.length;
+      }
+      return Math.max(0, Math.min(100, Number(cg.progress) || 0)) / 100;
+    };
+
+    const ungroupedGoals = childGoals.filter(cg => !cg.milestoneId || !milestoneIds.has(cg.milestoneId));
+    const totalUnits = milestones.length + ungroupedGoals.length;
 
     if (totalUnits === 0) {
       return typeof plan.progress === 'number' ? plan.progress : 0;
     }
 
-    const doneMilestones = milestones.filter(m => m.done).length;
-    let childProgressSum = 0;
-    childGoals.forEach(cg => {
-      if (cg.status === 'completed') {
-        childProgressSum += 1;
-      } else if (Array.isArray(cg.milestones) && cg.milestones.length > 0) {
-        const cgDone = cg.milestones.filter(m => m.done).length;
-        childProgressSum += cgDone / cg.milestones.length;
+    let scoreSum = 0;
+    milestones.forEach(m => {
+      if (m.done) {
+        scoreSum += 1;
       } else {
-        childProgressSum += Math.max(0, Math.min(100, Number(cg.progress) || 0)) / 100;
+        const msGoals = childGoals.filter(cg => cg.milestoneId === m.id);
+        if (msGoals.length > 0) {
+          const msSum = msGoals.reduce((acc, cg) => acc + getChildFraction(cg), 0);
+          scoreSum += msSum / msGoals.length;
+        }
       }
     });
 
-    return Math.round(((doneMilestones + childProgressSum) / totalUnits) * 100);
+    ungroupedGoals.forEach(cg => {
+      scoreSum += getChildFraction(cg);
+    });
+
+    return Math.round((scoreSum / totalUnits) * 100);
   },
 
   populatePlanSelect(selectEl, defaultLabel, defaultValue, selectedValue) {
@@ -1540,6 +1558,8 @@ const Views = {
           const isCompleted = plan.status === 'completed';
           const horizon = this.getHorizonMeta(plan.category);
           const progressPercent = this.computePlanProgress(plan, allGoals);
+          const msList = Array.isArray(plan.milestones) ? plan.milestones : [];
+          const msDone = msList.filter(m => m && m.done).length;
           const quickCount = allGoals.filter(g => g.parentId === plan.id && g.status !== 'archived').length;
           const habitCount = (Array.isArray(plan.linkedHabitIds) ? plan.linkedHabitIds : []).filter(id => habitIdsSet.has(id)).length;
           const thoughtCount = thoughts.filter(t => t.planId === plan.id).length;
@@ -1554,7 +1574,7 @@ const Views = {
               <div class="plan-list-progress-bar">
                 <div class="plan-list-progress-fill" style="width: ${progressPercent}%;"></div>
               </div>
-              <div class="plan-list-item-meta">${quickCount} quick · ${habitCount} habits · ${thoughtCount} thoughts</div>
+              <div class="plan-list-item-meta">${msDone}/${msList.length} milestones · ${quickCount} quick · ${habitCount} habits · ${thoughtCount} thoughts</div>
             </div>
           `;
         }).join('');
@@ -1583,11 +1603,58 @@ const Views = {
     }
   },
 
+  renderQuickGoalRowHtml(qg, allGoals, milestones = [], showMoveSelect = false) {
+    const qgDone = qg.status === 'completed';
+    const qgProgress = this.computePlanProgress(qg, allGoals);
+    const moveSelectHtml = (showMoveSelect && milestones.length > 0)
+      ? `<select class="plan-quick-move-ms" data-goal-id="${this.escapeHtml(qg.id)}" aria-label="Move to milestone">
+          <option value="">Move to milestone...</option>
+          ${milestones.map(m => `<option value="${this.escapeHtml(m.id)}">${this.escapeHtml(m.text)}</option>`).join('')}
+        </select>`
+      : '';
+
+    return `
+      <div class="plan-quick-goal-row ${qgDone ? 'completed' : ''}" data-goal-id="${this.escapeHtml(qg.id)}">
+        <label class="plan-quick-goal-label">
+          <input type="checkbox" class="plan-quick-goal-check" data-goal-id="${this.escapeHtml(qg.id)}" ${qgDone ? 'checked' : ''}>
+          <span class="plan-quick-goal-title">${this.escapeHtml(qg.title)}</span>
+        </label>
+        <div class="plan-quick-goal-meta">
+          ${moveSelectHtml}
+          ${qg.targetDate ? `<span class="goal-timeline-pill">⏳ ${this.escapeHtml(qg.targetDate)}</span>` : ''}
+          <span class="plan-quick-goal-progress">${qgDone ? '100%' : `${qgProgress}%`}</span>
+          <button type="button" class="btn-goal-action plan-quick-edit-btn" data-goal-id="${this.escapeHtml(qg.id)}" title="Edit Goal">✎</button>
+          <button type="button" class="btn-goal-action plan-quick-delete-btn" data-goal-id="${this.escapeHtml(qg.id)}" title="Delete Goal">&times;</button>
+        </div>
+      </div>
+    `;
+  },
+
+  renderPlanDrawerHtml({ key, title, summaryText = '', countText = null, bodyHtml = '', isOpen = false, extraClass = '' }) {
+    return `
+      <div class="plan-drawer ${extraClass} ${isOpen ? 'is-open' : ''}" data-drawer="${this.escapeHtml(key)}">
+        <button type="button" class="plan-drawer-header" data-drawer="${this.escapeHtml(key)}" aria-expanded="${isOpen}">
+          <div class="plan-drawer-header-left">
+            <span class="plan-drawer-title">${title}</span>
+            ${summaryText ? `<span class="plan-drawer-preview">${this.escapeHtml(summaryText)}</span>` : ''}
+          </div>
+          <div class="plan-drawer-header-right">
+            ${countText !== null ? `<span class="plan-section-count">${this.escapeHtml(String(countText))}</span>` : ''}
+            <span class="plan-drawer-chevron">${isOpen ? '▾' : '▸'}</span>
+          </div>
+        </button>
+        <div class="plan-drawer-body" style="display: ${isOpen ? 'block' : 'none'};">
+          ${bodyHtml}
+        </div>
+      </div>
+    `;
+  },
+
   renderPlanDetail(detailEl, plan, ctx) {
     if (!plan) {
       detailEl.innerHTML = `
         <div class="empty-state plan-detail-empty">
-          <p>Select a plan to view its strategy, 1–7 day quick goals, linked habits, tasks, and attached thoughts.</p>
+          <p>Select a plan to view its milestones, goals, strategy, linked habits, tasks, and attached thoughts.</p>
         </div>
       `;
       return;
@@ -1599,6 +1666,10 @@ const Views = {
     const progressPercent = this.computePlanProgress(plan, allGoals);
     const childQuickGoals = allGoals.filter(g => g.parentId === plan.id && g.status !== 'archived');
     const milestones = Array.isArray(plan.milestones) ? plan.milestones : [];
+    const milestoneIds = new Set(milestones.map(m => m.id).filter(Boolean));
+    const achievedCount = milestones.filter(m => m.done).length;
+
+    const ungroupedQuickGoals = childQuickGoals.filter(qg => !qg.milestoneId || !milestoneIds.has(qg.milestoneId));
 
     const habitMap = new Map(habits.map(h => [h.id, h]));
     const linkedHabitIds = Array.isArray(plan.linkedHabitIds) ? plan.linkedHabitIds : [];
@@ -1623,31 +1694,106 @@ const Views = {
       }
     });
     const unlinkedTasks = tasks.filter(t => !t.archived && !linkedTaskSet.has(t.id));
+    const availableTasks = tasks.filter(t => !t.archived);
 
     const attachedThoughts = thoughts.filter(t => t.planId === plan.id);
     const todayKey = DateUtils.todayKey();
     if (!(this.expandedThoughtIds instanceof Set)) this.expandedThoughtIds = new Set();
+    if (!(this.expandedMilestoneIds instanceof Set)) this.expandedMilestoneIds = new Set();
+    if (!(this.expandedPlanDrawers instanceof Set)) this.expandedPlanDrawers = new Set();
 
-    const quickGoalsHtml = childQuickGoals.length === 0
-      ? '<p class="plan-empty-hint">No 1–7 day quick goals yet. Add an immediate target below.</p>'
-      : childQuickGoals.map(qg => {
-          const qgDone = qg.status === 'completed';
-          const qgProgress = this.computePlanProgress(qg, allGoals);
-          return `
-            <div class="plan-quick-goal-row ${qgDone ? 'completed' : ''}" data-goal-id="${this.escapeHtml(qg.id)}">
-              <label class="plan-quick-goal-label">
-                <input type="checkbox" class="plan-quick-goal-check" data-goal-id="${this.escapeHtml(qg.id)}" ${qgDone ? 'checked' : ''}>
-                <span class="plan-quick-goal-title">${this.escapeHtml(qg.title)}</span>
-              </label>
-              <div class="plan-quick-goal-meta">
-                ${qg.targetDate ? `<span class="goal-timeline-pill">⏳ ${this.escapeHtml(qg.targetDate)}</span>` : ''}
-                <span class="plan-quick-goal-progress">${qgDone ? '100%' : `${qgProgress}%`}</span>
-                <button type="button" class="btn-goal-action plan-quick-edit-btn" data-goal-id="${this.escapeHtml(qg.id)}" title="Edit Quick Goal">✎</button>
-                <button type="button" class="btn-goal-action plan-quick-delete-btn" data-goal-id="${this.escapeHtml(qg.id)}" title="Delete Quick Goal">&times;</button>
+    // Milestones accordion list (primary centerpiece)
+    const milestonesHtml = milestones.length === 0
+      ? '<p class="plan-empty-hint">No milestones yet. Add your first milestone below and click it to add goals inside.</p>'
+      : `
+        <div class="plan-milestones-accordion">
+          ${milestones.map((m, idx) => {
+            const msId = m.id || `ms_${idx}`;
+            const isDone = !!m.done;
+            const isOpen = this.expandedMilestoneIds.has(msId);
+            const msGoals = childQuickGoals.filter(qg => qg.milestoneId === msId);
+            const msTaskIds = Array.isArray(m.linkedTaskIds) ? m.linkedTaskIds : [];
+            const msTasks = msTaskIds.map(tid => taskMap.get(tid)).filter(Boolean);
+            const msTaskSet = new Set(msTaskIds);
+            const unlinkedMsTasks = availableTasks.filter(t => !msTaskSet.has(t.id));
+
+            const totalSteps = msGoals.length + msTasks.length;
+            const doneSteps = msGoals.filter(g => g.status === 'completed').length + msTasks.filter(t => t.status === 'done').length;
+            const msPct = isDone ? 100 : (totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0);
+            const isLinkTaskOpen = this.milestoneLinkTaskOpenId === msId;
+
+            const msGoalsHtml = msGoals.length === 0
+              ? ''
+              : msGoals.map(qg => this.renderQuickGoalRowHtml(qg, allGoals, milestones, false)).join('');
+
+            const msTasksHtml = msTasks.length === 0
+              ? ''
+              : msTasks.map(t => {
+                  const tDone = t.status === 'done';
+                  return `
+                    <div class="plan-task-row plan-ms-task-row ${tDone ? 'done' : ''}" data-task-id="${this.escapeHtml(t.id)}">
+                      <label class="plan-task-check-label">
+                        <input type="checkbox" class="plan-task-checkbox" data-task-id="${this.escapeHtml(t.id)}" ${tDone ? 'checked' : ''}>
+                        <span class="plan-task-title ${tDone ? 'completed' : ''}">${this.escapeHtml(t.title)}</span>
+                      </label>
+                      <button type="button" class="plan-ms-task-unlink-btn" data-milestone-id="${this.escapeHtml(msId)}" data-task-id="${this.escapeHtml(t.id)}" title="Unlink from milestone">&times;</button>
+                    </div>
+                  `;
+                }).join('');
+
+            const emptyDropdownHint = (msGoals.length === 0 && msTasks.length === 0)
+              ? '<p class="plan-empty-hint plan-ms-empty">No goals inside this milestone yet. Add one below.</p>'
+              : '';
+
+            const stepBadgeText = totalSteps > 0
+              ? `${doneSteps}/${totalSteps}`
+              : (isDone ? 'Achieved' : '0 goals');
+
+            return `
+              <div class="plan-milestone-card ${isDone ? 'done' : ''} ${isOpen ? 'expanded' : ''}" data-milestone-id="${this.escapeHtml(msId)}">
+                <div class="plan-milestone-header">
+                  <label class="goal-milestone-item plan-milestone-check-wrap ${isDone ? 'done' : ''}" title="${isDone ? 'Milestone achieved (click to mark active)' : 'Mark milestone achieved'}">
+                    <input type="checkbox" class="goal-milestone-check" data-goal-id="${this.escapeHtml(plan.id)}" data-idx="${idx}" data-milestone-id="${this.escapeHtml(msId)}" ${isDone ? 'checked' : ''}>
+                    <span class="custom-checkbox"></span>
+                  </label>
+                  <button type="button" class="plan-milestone-toggle" data-milestone-id="${this.escapeHtml(msId)}" aria-expanded="${isOpen}">
+                    <span class="milestone-text">${this.escapeHtml(m.text || '')}</span>
+                    <span class="plan-milestone-meta">
+                      <span class="plan-milestone-step-pill ${isDone ? 'done' : ''}">${stepBadgeText}</span>
+                      <span class="plan-milestone-chevron">${isOpen ? '▾' : '▸'}</span>
+                    </span>
+                  </button>
+                  <button type="button" class="btn-goal-action plan-milestone-delete-btn" data-milestone-id="${this.escapeHtml(msId)}" title="Delete milestone">&times;</button>
+                </div>
+                ${totalSteps > 0 ? `<div class="plan-milestone-mini-bar"><div class="plan-milestone-mini-fill" style="width: ${msPct}%;"></div></div>` : ''}
+                <div class="plan-milestone-dropdown" style="display: ${isOpen ? 'block' : 'none'};">
+                  <div class="plan-milestone-items">
+                    ${emptyDropdownHint}
+                    ${msGoalsHtml}
+                    ${msTasksHtml}
+                  </div>
+                  <div class="plan-inline-add-row plan-ms-add-row">
+                    <input type="text" class="plan-ms-goal-input" data-milestone-id="${this.escapeHtml(msId)}" placeholder="Add a goal for this milestone...">
+                    <button type="button" class="btn btn-primary btn-small plan-ms-goal-add-btn" data-milestone-id="${this.escapeHtml(msId)}">+ Add</button>
+                    <button type="button" class="btn btn-secondary btn-small plan-ms-link-task-toggle ${isLinkTaskOpen ? 'active' : ''}" data-milestone-id="${this.escapeHtml(msId)}">Link Task</button>
+                  </div>
+                  <div class="plan-inline-add-row plan-ms-task-picker" style="display: ${isLinkTaskOpen ? 'flex' : 'none'};">
+                    <select class="plan-ms-task-select" data-milestone-id="${this.escapeHtml(msId)}" ${unlinkedMsTasks.length === 0 ? 'disabled' : ''}>
+                      <option value="">${unlinkedMsTasks.length ? 'Choose an existing task...' : 'All tasks linked'}</option>
+                      ${unlinkedMsTasks.map(t => `<option value="${this.escapeHtml(t.id)}">${this.escapeHtml(t.title)}</option>`).join('')}
+                    </select>
+                    <button type="button" class="btn btn-secondary btn-small plan-ms-task-attach-btn" data-milestone-id="${this.escapeHtml(msId)}" ${unlinkedMsTasks.length === 0 ? 'disabled' : ''}>Attach</button>
+                  </div>
+                </div>
               </div>
-            </div>
-          `;
-        }).join('');
+            `;
+          }).join('')}
+        </div>
+      `;
+
+    const ungroupedQuickGoalsHtml = ungroupedQuickGoals.length === 0
+      ? '<p class="plan-empty-hint">No ungrouped quick goals. Add goals directly inside any milestone above.</p>'
+      : ungroupedQuickGoals.map(qg => this.renderQuickGoalRowHtml(qg, allGoals, milestones, true)).join('');
 
     const linkedHabitsHtml = linkedHabits.length === 0
       ? '<p class="plan-empty-hint">No habits linked yet.</p>'
@@ -1683,20 +1829,6 @@ const Views = {
           `;
         }).join('');
 
-    const milestonesHtml = milestones.length === 0
-      ? '<p class="plan-empty-hint">No milestones yet. Edit this plan to add checklist steps.</p>'
-      : `
-        <div class="goal-milestones-list">
-          ${milestones.map((m, idx) => `
-            <label class="goal-milestone-item ${m.done ? 'done' : ''}">
-              <input type="checkbox" class="goal-milestone-check" data-goal-id="${this.escapeHtml(plan.id)}" data-idx="${idx}" ${m.done ? 'checked' : ''}>
-              <span class="custom-checkbox"></span>
-              <span class="milestone-text">${this.escapeHtml(m.text || '')}</span>
-            </label>
-          `).join('')}
-        </div>
-      `;
-
     const attachedThoughtsHtml = attachedThoughts.length === 0
       ? '<p class="plan-empty-hint">No thoughts attached yet. Link insights from the Thoughts view.</p>'
       : attachedThoughts.map(t => {
@@ -1722,6 +1854,112 @@ const Views = {
           `;
         }).join('');
 
+    const strategyPreview = (plan.strategy || '').replace(/\s+/g, ' ').trim();
+    const strategySummary = strategyPreview
+      ? (strategyPreview.length > 56 ? strategyPreview.slice(0, 53).trimEnd() + '…' : strategyPreview)
+      : 'Add operating rules or cadence';
+
+    const doneTodayCount = linkedHabits.filter(h => {
+      const cell = (this.state.cells && this.state.cells[`${h.id}|${todayKey}`]) || {};
+      return cell.status === 'done';
+    }).length;
+    const habitsSummary = linkedHabits.length > 0 ? `${doneTodayCount}/${linkedHabits.length} done today` : 'None linked';
+
+    const quickDrawerOpen = this.expandedPlanDrawers.has('quick') || ungroupedQuickGoals.length > 0;
+
+    const strategyDrawerHtml = this.renderPlanDrawerHtml({
+      key: 'strategy',
+      title: 'Strategy &amp; Rules',
+      summaryText: strategySummary,
+      countText: null,
+      isOpen: this.expandedPlanDrawers.has('strategy'),
+      extraClass: 'plan-drawer-strategy',
+      bodyHtml: `
+        <div class="plan-strategy-box">
+          <textarea id="plan-strategy-input" class="plan-strategy-input" rows="3" placeholder="Operating rules, weekly cadence, constraints, or principles for this plan..."></textarea>
+          <div class="plan-strategy-actions">
+            <button type="button" id="plan-strategy-save-btn" class="btn btn-primary btn-small">Save Strategy</button>
+            <span id="plan-strategy-status" class="plan-inline-status"></span>
+          </div>
+        </div>
+      `
+    });
+
+    const quickDrawerHtml = this.renderPlanDrawerHtml({
+      key: 'quick',
+      title: ungroupedQuickGoals.length > 0 ? '⚡ Ungrouped Quick Goals' : '⚡ Other Quick Goals',
+      summaryText: ungroupedQuickGoals.length > 0 ? 'Move these into a milestone' : '',
+      countText: ungroupedQuickGoals.length,
+      isOpen: quickDrawerOpen,
+      extraClass: ungroupedQuickGoals.length === 0 ? 'plan-drawer-quiet' : '',
+      bodyHtml: `
+        <div class="plan-quick-goals-list">
+          ${ungroupedQuickGoalsHtml}
+        </div>
+        <div class="plan-inline-add-row">
+          <input type="text" id="plan-quick-title-input" placeholder="Add an ungrouped quick goal...">
+          <button type="button" id="plan-quick-add-btn" class="btn btn-primary btn-small">+ Add Quick Goal</button>
+        </div>
+      `
+    });
+
+    const habitsDrawerHtml = this.renderPlanDrawerHtml({
+      key: 'habits',
+      title: '🔥 Linked Habits',
+      summaryText: habitsSummary,
+      countText: linkedHabits.length,
+      isOpen: this.expandedPlanDrawers.has('habits'),
+      bodyHtml: `
+        <div class="plan-linked-habits">
+          ${linkedHabitsHtml}
+        </div>
+        <div class="plan-inline-add-row">
+          <select id="plan-link-habit-select" ${unlinkedHabits.length === 0 ? 'disabled' : ''}>
+            <option value="">${unlinkedHabits.length ? 'Select a habit to link...' : 'All habits linked'}</option>
+            ${unlinkedHabits.map(h => `<option value="${this.escapeHtml(h.id)}">${this.escapeHtml((h.icon || '●') + ' ' + h.name)}</option>`).join('')}
+          </select>
+          <button type="button" id="plan-link-habit-btn" class="btn btn-secondary btn-small" ${unlinkedHabits.length === 0 ? 'disabled' : ''}>Link Habit</button>
+        </div>
+      `
+    });
+
+    const tasksDrawerHtml = this.renderPlanDrawerHtml({
+      key: 'tasks',
+      title: '✓ Linked Tasks',
+      summaryText: linkedTasks.length > 0 ? `${linkedTasks.filter(t => t.status === 'done').length}/${linkedTasks.length} completed` : 'None linked',
+      countText: linkedTasks.length,
+      isOpen: this.expandedPlanDrawers.has('tasks'),
+      bodyHtml: `
+        <div class="plan-linked-tasks">
+          ${linkedTasksHtml}
+        </div>
+        <div class="plan-inline-add-row">
+          <select id="plan-link-task-select" ${unlinkedTasks.length === 0 ? 'disabled' : ''}>
+            <option value="">${unlinkedTasks.length ? 'Select an existing task to link...' : 'No unlinked tasks available'}</option>
+            ${unlinkedTasks.map(t => `<option value="${this.escapeHtml(t.id)}">${this.escapeHtml(t.title)}</option>`).join('')}
+          </select>
+          <button type="button" id="plan-link-task-btn" class="btn btn-secondary btn-small" ${unlinkedTasks.length === 0 ? 'disabled' : ''}>Link Task</button>
+        </div>
+        <div class="plan-inline-add-row">
+          <input type="text" id="plan-new-task-input" placeholder="Create &amp; link a new task...">
+          <button type="button" id="plan-new-task-btn" class="btn btn-primary btn-small">+ Add &amp; Link Task</button>
+        </div>
+      `
+    });
+
+    const thoughtsDrawerHtml = this.renderPlanDrawerHtml({
+      key: 'thoughts',
+      title: '💭 Attached Thoughts',
+      summaryText: attachedThoughts.length > 0 ? `${attachedThoughts.length} saved insight${attachedThoughts.length === 1 ? '' : 's'}` : 'None attached',
+      countText: attachedThoughts.length,
+      isOpen: this.expandedPlanDrawers.has('thoughts'),
+      bodyHtml: `
+        <div class="plan-attached-thoughts">
+          ${attachedThoughtsHtml}
+        </div>
+      `
+    });
+
     detailEl.innerHTML = `
       <div class="plan-detail-card ${isCompleted ? 'completed' : ''}" data-plan-id="${this.escapeHtml(plan.id)}">
         <div class="plan-detail-header">
@@ -1744,7 +1982,7 @@ const Views = {
 
         <div class="goal-progress-wrap plan-detail-progress">
           <div class="goal-progress-meta">
-            <span class="progress-label">Overall Progress</span>
+            <span class="progress-label">Overall Progress ${achievedCount > 0 ? `<span class="plan-achieved-pill">${achievedCount} milestone${achievedCount === 1 ? '' : 's'} achieved</span>` : ''}</span>
             <span class="progress-percent">${progressPercent}%</span>
           </div>
           <div class="goal-progress-bar">
@@ -1752,85 +1990,24 @@ const Views = {
           </div>
         </div>
 
-        <div class="plan-section-block plan-strategy-box">
-          <div class="plan-section-header">
-            <h3>Strategy &amp; Rules</h3>
-          </div>
-          <textarea id="plan-strategy-input" class="plan-strategy-input" rows="3" placeholder="Operating rules, weekly cadence, constraints, or principles for this plan..."></textarea>
-          <div class="plan-strategy-actions">
-            <button type="button" id="plan-strategy-save-btn" class="btn btn-primary btn-small">Save Strategy</button>
-            <span id="plan-strategy-status" class="plan-inline-status"></span>
-          </div>
-        </div>
-
-        <div class="plan-section-block">
-          <div class="plan-section-header">
-            <h3>⚡ 1–7 Day Quick Goals</h3>
-            <span class="plan-section-count">${childQuickGoals.length}</span>
-          </div>
-          <div class="plan-quick-goals-list">
-            ${quickGoalsHtml}
-          </div>
-          <div class="plan-inline-add-row">
-            <input type="text" id="plan-quick-title-input" placeholder="Add a 1–7 day quick goal under this plan...">
-            <button type="button" id="plan-quick-add-btn" class="btn btn-primary btn-small">+ Add Quick Goal</button>
-          </div>
-        </div>
-
-        <div class="plan-section-block">
-          <div class="plan-section-header">
-            <h3>🔥 Linked Habits</h3>
-            <span class="plan-section-count">${linkedHabits.length}</span>
-          </div>
-          <div class="plan-linked-habits">
-            ${linkedHabitsHtml}
-          </div>
-          <div class="plan-inline-add-row">
-            <select id="plan-link-habit-select" ${unlinkedHabits.length === 0 ? 'disabled' : ''}>
-              <option value="">${unlinkedHabits.length ? 'Select a habit to link...' : 'All habits linked'}</option>
-              ${unlinkedHabits.map(h => `<option value="${this.escapeHtml(h.id)}">${this.escapeHtml((h.icon || '●') + ' ' + h.name)}</option>`).join('')}
-            </select>
-            <button type="button" id="plan-link-habit-btn" class="btn btn-secondary btn-small" ${unlinkedHabits.length === 0 ? 'disabled' : ''}>Link Habit</button>
-          </div>
-        </div>
-
-        <div class="plan-section-block">
-          <div class="plan-section-header">
-            <h3>✓ Linked Tasks</h3>
-            <span class="plan-section-count">${linkedTasks.length}</span>
-          </div>
-          <div class="plan-linked-tasks">
-            ${linkedTasksHtml}
-          </div>
-          <div class="plan-inline-add-row">
-            <select id="plan-link-task-select" ${unlinkedTasks.length === 0 ? 'disabled' : ''}>
-              <option value="">${unlinkedTasks.length ? 'Select an existing task to link...' : 'No unlinked tasks available'}</option>
-              ${unlinkedTasks.map(t => `<option value="${this.escapeHtml(t.id)}">${this.escapeHtml(t.title)}</option>`).join('')}
-            </select>
-            <button type="button" id="plan-link-task-btn" class="btn btn-secondary btn-small" ${unlinkedTasks.length === 0 ? 'disabled' : ''}>Link Task</button>
-          </div>
-          <div class="plan-inline-add-row">
-            <input type="text" id="plan-new-task-input" placeholder="Create &amp; link a new task...">
-            <button type="button" id="plan-new-task-btn" class="btn btn-primary btn-small">+ Add &amp; Link Task</button>
-          </div>
-        </div>
-
-        <div class="plan-section-block">
+        <div class="plan-section-block plan-milestones-primary">
           <div class="plan-section-header">
             <h3>Milestones</h3>
-            <span class="plan-section-count">${milestones.filter(m => m.done).length}/${milestones.length}</span>
+            <span class="plan-section-count">${achievedCount}/${milestones.length}</span>
           </div>
           ${milestonesHtml}
+          <div class="plan-inline-add-row plan-milestone-add-row">
+            <input type="text" id="plan-milestone-title-input" placeholder="Add a milestone (e.g. Ship Ping Lab)...">
+            <button type="button" id="plan-milestone-add-btn" class="btn btn-primary btn-small">+ Add Milestone</button>
+          </div>
         </div>
 
-        <div class="plan-section-block">
-          <div class="plan-section-header">
-            <h3>💭 Attached Thoughts</h3>
-            <span class="plan-section-count">${attachedThoughts.length}</span>
-          </div>
-          <div class="plan-attached-thoughts">
-            ${attachedThoughtsHtml}
-          </div>
+        <div class="plan-drawers-stack">
+          ${quickDrawerHtml}
+          ${strategyDrawerHtml}
+          ${habitsDrawerHtml}
+          ${tasksDrawerHtml}
+          ${thoughtsDrawerHtml}
         </div>
       </div>
     `;
@@ -2023,11 +2200,151 @@ const Views = {
       });
     }
 
-    // Milestones checklist
+    // Collapsible Plan Drawers
+    detailEl.querySelectorAll('.plan-drawer-header').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.drawer;
+        if (!key) return;
+        if (this.expandedPlanDrawers.has(key)) this.expandedPlanDrawers.delete(key);
+        else this.expandedPlanDrawers.add(key);
+        this.renderPlans();
+      });
+    });
+
+    // Inline Add Milestone
+    const msTitleInput = document.getElementById('plan-milestone-title-input');
+    const msAddBtn = document.getElementById('plan-milestone-add-btn');
+    const addMilestone = async () => {
+      const text = msTitleInput ? msTitleInput.value.trim() : '';
+      if (!text) return;
+      const created = await API.addPlanMilestone(plan.id, text);
+      if (created && created.id) {
+        this.expandedMilestoneIds.add(created.id);
+      }
+      await this.renderPlans();
+      const inputInNewMs = created && created.id
+        ? detailEl.querySelector(`.plan-ms-goal-input[data-milestone-id="${created.id}"]`)
+        : null;
+      if (inputInNewMs && typeof inputInNewMs.focus === 'function') inputInNewMs.focus();
+    };
+    if (msAddBtn) msAddBtn.addEventListener('click', addMilestone);
+    if (msTitleInput) {
+      msTitleInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addMilestone();
+        }
+      });
+    }
+
+    // Milestone Dropdown Expand/Collapse & Delete
+    detailEl.querySelectorAll('.plan-milestone-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const msId = btn.dataset.milestoneId;
+        if (!msId) return;
+        if (this.expandedMilestoneIds.has(msId)) this.expandedMilestoneIds.delete(msId);
+        else this.expandedMilestoneIds.add(msId);
+        this.renderPlans();
+      });
+    });
+
+    detailEl.querySelectorAll('.plan-milestone-delete-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const msId = btn.dataset.milestoneId;
+        if (!msId) return;
+        const ms = (plan.milestones || []).find(m => m && m.id === msId);
+        const msName = ms ? ms.text : 'this milestone';
+        if (confirm(`Delete milestone "${msName}"?`)) {
+          this.expandedMilestoneIds.delete(msId);
+          if (this.milestoneLinkTaskOpenId === msId) this.milestoneLinkTaskOpenId = null;
+          await API.deletePlanMilestone(plan.id, msId);
+          await this.renderPlans();
+        }
+      });
+    });
+
+    // Add Goal inside Milestone Dropdown
+    detailEl.querySelectorAll('.plan-ms-goal-add-btn').forEach(btn => {
+      const msId = btn.dataset.milestoneId;
+      const card = btn.closest('.plan-milestone-card');
+      const input = card ? card.querySelector('.plan-ms-goal-input') : null;
+      const addMsGoal = async () => {
+        const title = input ? input.value.trim() : '';
+        if (!title || !msId) return;
+        this.expandedMilestoneIds.add(msId);
+        await API.createGoal({ title, category: 'quick', parentId: plan.id, milestoneId: msId });
+        await this.renderPlans();
+        const nextInput = detailEl.querySelector(`.plan-ms-goal-input[data-milestone-id="${msId}"]`);
+        if (nextInput && typeof nextInput.focus === 'function') nextInput.focus();
+      };
+      btn.addEventListener('click', addMsGoal);
+      if (input) {
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addMsGoal();
+          }
+        });
+      }
+    });
+
+    // Milestone Link Task Toggle / Attach / Unlink
+    detailEl.querySelectorAll('.plan-ms-link-task-toggle').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const msId = btn.dataset.milestoneId;
+        this.milestoneLinkTaskOpenId = (this.milestoneLinkTaskOpenId === msId) ? null : msId;
+        this.expandedMilestoneIds.add(msId);
+        this.renderPlans();
+      });
+    });
+
+    detailEl.querySelectorAll('.plan-ms-task-attach-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const msId = btn.dataset.milestoneId;
+        const card = btn.closest('.plan-milestone-card');
+        const sel = card ? card.querySelector('.plan-ms-task-select') : null;
+        const taskId = sel ? sel.value : '';
+        if (!taskId || !msId) return;
+        this.expandedMilestoneIds.add(msId);
+        await API.linkTaskToMilestone(plan.id, msId, taskId);
+        await this.renderPlans();
+      });
+    });
+
+    detailEl.querySelectorAll('.plan-ms-task-unlink-btn').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const msId = btn.dataset.milestoneId;
+        const taskId = btn.dataset.taskId;
+        if (!msId || !taskId) return;
+        await API.unlinkTaskFromMilestone(plan.id, msId, taskId);
+        await this.renderPlans();
+      });
+    });
+
+    // Move Ungrouped Quick Goal into a Milestone
+    detailEl.querySelectorAll('.plan-quick-move-ms').forEach(sel => {
+      sel.addEventListener('change', async () => {
+        const goalId = sel.dataset.goalId;
+        const targetMsId = sel.value;
+        if (!goalId || !targetMsId) return;
+        this.expandedMilestoneIds.add(targetMsId);
+        await API.updateGoal(goalId, { milestoneId: targetMsId });
+        await this.renderPlans();
+      });
+    });
+
+    // Milestones manual checklist (collapses on completion)
     detailEl.querySelectorAll('.goal-milestone-check').forEach(input => {
       input.addEventListener('change', async (e) => {
         const goalId = e.target.dataset.goalId;
         const idx = parseInt(e.target.dataset.idx, 10);
+        const msId = e.target.dataset.milestoneId;
+        if (e.target.checked && msId) {
+          this.expandedMilestoneIds.delete(msId);
+        }
         await API.toggleGoalMilestone(goalId, idx);
         await this.renderPlans();
       });

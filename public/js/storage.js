@@ -802,13 +802,44 @@ const Storage = {
     return Array.from(new Set(value.filter(Boolean).map(String)));
   },
 
+  _normalizeMilestones(milestones) {
+    if (!Array.isArray(milestones)) return [];
+    const seenIds = new Set();
+    return milestones
+      .filter(m => m && (typeof m === 'string' || typeof m === 'object'))
+      .map((m, idx) => {
+        const obj = typeof m === 'string' ? { text: m } : m;
+        let id = obj.id ? String(obj.id) : `ms_${idx}_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
+        while (seenIds.has(id)) {
+          id = `${id}_${idx}`;
+        }
+        seenIds.add(id);
+        return {
+          id,
+          text: obj.text != null ? String(obj.text) : '',
+          done: !!obj.done,
+          linkedTaskIds: this._normalizeIdArray(obj.linkedTaskIds)
+        };
+      });
+  },
+
   _stripLinkedIdFromGoals(state, field, entityId, now) {
     if (!Array.isArray(state.goals)) return;
     for (const goal of state.goals) {
+      let changed = false;
       if (Array.isArray(goal[field]) && goal[field].includes(entityId)) {
         goal[field] = goal[field].filter(itemId => itemId !== entityId);
-        goal.updatedAt = now;
+        changed = true;
       }
+      if (field === 'linkedTaskIds' && Array.isArray(goal.milestones)) {
+        for (const ms of goal.milestones) {
+          if (ms && Array.isArray(ms.linkedTaskIds) && ms.linkedTaskIds.includes(entityId)) {
+            ms.linkedTaskIds = ms.linkedTaskIds.filter(tid => tid !== entityId);
+            changed = true;
+          }
+        }
+      }
+      if (changed) goal.updatedAt = now;
     }
   },
 
@@ -861,8 +892,9 @@ const Storage = {
       progress: Number(data.progress) || 0,
       status: data.status || 'active', // 'active' | 'completed' | 'archived'
       description: data.description || '',
-      milestones: Array.isArray(data.milestones) ? data.milestones : [],
+      milestones: this._normalizeMilestones(data.milestones),
       parentId: data.parentId ? String(data.parentId) : null,
+      milestoneId: (data.parentId && data.milestoneId) ? String(data.milestoneId) : null,
       strategy: data.strategy != null ? String(data.strategy) : '',
       linkedHabitIds: this._normalizeIdArray(data.linkedHabitIds),
       linkedTaskIds: this._normalizeIdArray(data.linkedTaskIds),
@@ -886,6 +918,12 @@ const Storage = {
       cleanUpdates.parentId = (cleanUpdates.parentId && String(cleanUpdates.parentId) !== id)
         ? String(cleanUpdates.parentId)
         : null;
+    }
+    if ('milestoneId' in cleanUpdates) {
+      cleanUpdates.milestoneId = cleanUpdates.milestoneId ? String(cleanUpdates.milestoneId) : null;
+    }
+    if ('milestones' in cleanUpdates) {
+      cleanUpdates.milestones = this._normalizeMilestones(cleanUpdates.milestones);
     }
     if ('strategy' in cleanUpdates) {
       cleanUpdates.strategy = cleanUpdates.strategy != null ? String(cleanUpdates.strategy) : '';
@@ -913,6 +951,18 @@ const Storage = {
     if (typeof goal.order !== 'number' || !Number.isFinite(goal.order)) goal.order = idx;
 
     Object.assign(goal, cleanUpdates, { id, updatedAt: new Date().toISOString() });
+
+    // If parent plan's milestones changed, detach any child goals pointing at removed milestones
+    if ('milestones' in cleanUpdates && !goal.parentId) {
+      const validMsIds = new Set((goal.milestones || []).map(m => m.id));
+      for (const child of state.goals) {
+        if (child.parentId === id && child.milestoneId && !validMsIds.has(child.milestoneId)) {
+          child.milestoneId = null;
+          child.updatedAt = goal.updatedAt;
+        }
+      }
+    }
+
     await this.saveRawState(state);
     return goal;
   },
@@ -926,15 +976,79 @@ const Storage = {
       const total = goal.milestones.length;
       const doneCount = goal.milestones.filter(m => m.done).length;
       goal.progress = total > 0 ? Math.round((doneCount / total) * 100) : (goal.milestones[milestoneIdx].done ? 100 : 0);
-      if (goal.progress === 100 && goal.status === 'active') {
-        goal.status = 'completed';
-      } else if (goal.progress < 100 && goal.status === 'completed') {
-        goal.status = 'active';
-      }
       goal.updatedAt = new Date().toISOString();
       await this.saveRawState(state);
     }
     return goal;
+  },
+
+  async addPlanMilestone(planId, text) {
+    const cleanText = typeof text === 'string' ? text.trim() : '';
+    if (!cleanText) throw new Error('Milestone title cannot be empty');
+    const state = await this.getState();
+    const plan = (state.goals || []).find(g => g.id === planId);
+    if (!plan) throw new Error('Plan not found');
+    if (!Array.isArray(plan.milestones)) plan.milestones = [];
+    const ms = {
+      id: 'ms_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      text: cleanText,
+      done: false,
+      linkedTaskIds: []
+    };
+    plan.milestones.push(ms);
+    plan.updatedAt = new Date().toISOString();
+    await this.saveRawState(state);
+    return ms;
+  },
+
+  async deletePlanMilestone(planId, milestoneId) {
+    const state = await this.getState();
+    const plan = (state.goals || []).find(g => g.id === planId);
+    if (!plan) throw new Error('Plan not found');
+    const now = new Date().toISOString();
+    plan.milestones = (plan.milestones || []).filter(m => m && m.id !== milestoneId);
+    plan.updatedAt = now;
+    for (const child of state.goals) {
+      if (child.parentId === planId && child.milestoneId === milestoneId) {
+        child.milestoneId = null;
+        child.updatedAt = now;
+      }
+    }
+    await this.saveRawState(state);
+    return plan;
+  },
+
+  async linkTaskToMilestone(planId, milestoneId, taskId) {
+    const state = await this.getState();
+    const plan = (state.goals || []).find(g => g.id === planId);
+    if (!plan) throw new Error('Plan not found');
+    const ms = (plan.milestones || []).find(m => m && m.id === milestoneId);
+    if (!ms) throw new Error('Milestone not found');
+    if (!Array.isArray(ms.linkedTaskIds)) ms.linkedTaskIds = [];
+    const strId = String(taskId);
+    if (strId && !ms.linkedTaskIds.includes(strId)) {
+      ms.linkedTaskIds.push(strId);
+      plan.updatedAt = new Date().toISOString();
+      await this.saveRawState(state);
+    }
+    return plan;
+  },
+
+  async unlinkTaskFromMilestone(planId, milestoneId, taskId) {
+    const state = await this.getState();
+    const plan = (state.goals || []).find(g => g.id === planId);
+    if (!plan) throw new Error('Plan not found');
+    const ms = (plan.milestones || []).find(m => m && m.id === milestoneId);
+    if (!ms) throw new Error('Milestone not found');
+    const strId = String(taskId);
+    const prev = Array.isArray(ms.linkedTaskIds) ? ms.linkedTaskIds : [];
+    const next = prev.filter(id => id !== strId);
+    if (next.length !== prev.length) {
+      ms.linkedTaskIds = next;
+      plan.updatedAt = new Date().toISOString();
+      await this.saveRawState(state);
+    }
+    return plan;
   },
 
   async deleteGoal(id) {

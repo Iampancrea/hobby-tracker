@@ -315,6 +315,17 @@ const Sync = {
       .map((g, idx) => ({
         ...g,
         parentId: (g.parentId && !tombstones.goals[g.parentId] && g.parentId !== g.id) ? String(g.parentId) : null,
+        milestoneId: (g.parentId && g.milestoneId) ? String(g.milestoneId) : null,
+        milestones: Array.isArray(g.milestones)
+          ? g.milestones.map((m, mIdx) => ({
+              id: (m && m.id) ? String(m.id) : `ms_${mIdx}`,
+              text: (m && m.text != null) ? String(m.text) : '',
+              done: !!(m && m.done),
+              linkedTaskIds: Array.isArray(m && m.linkedTaskIds)
+                ? Array.from(new Set(m.linkedTaskIds.filter(tid => tid && !tombstones.tasks[tid]).map(String)))
+                : []
+            }))
+          : [],
         strategy: typeof g.strategy === 'string' ? g.strategy : (g.strategy != null ? String(g.strategy) : ''),
         linkedHabitIds: Array.isArray(g.linkedHabitIds)
           ? Array.from(new Set(g.linkedHabitIds.filter(hid => hid && !tombstones.habits[hid]).map(String)))

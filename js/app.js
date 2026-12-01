@@ -1143,14 +1143,20 @@ const App = {
           existingGoal = Views.state.goals.find(g => g.id === goalId);
         }
 
+        const existingMs = Array.isArray(existingGoal && existingGoal.milestones) ? existingGoal.milestones : [];
+        const usedIds = new Set();
         const milestones = milestoneLines.map((line, idx) => {
-          let done = false;
-          if (existingGoal && existingGoal.milestones && existingGoal.milestones[idx]) {
-            if (existingGoal.milestones[idx].text === line) {
-              done = !!existingGoal.milestones[idx].done;
-            }
-          }
-          return { id: 'm_' + idx + '_' + Date.now(), text: line, done };
+          const prev = existingMs[idx] && existingMs[idx].text === line
+            ? existingMs[idx]
+            : existingMs.find(m => m && m.text === line && !usedIds.has(m.id));
+          const id = (prev && prev.id) ? String(prev.id) : ('m_' + idx + '_' + Date.now());
+          usedIds.add(id);
+          return {
+            id,
+            text: line,
+            done: prev ? !!prev.done : false,
+            linkedTaskIds: (prev && Array.isArray(prev.linkedTaskIds)) ? [...prev.linkedTaskIds] : []
+          };
         });
 
         const total = milestones.length;

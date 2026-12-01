@@ -7470,3 +7470,371 @@ html[data-theme="dark"] .habit-negative-group {
   background: #211d18;
   border-color: #38312a;
 }
+
+/* === PLANS MILESTONES-FIRST ACCORDION & DRAWERS === */
+.plan-achieved-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(63, 163, 77, 0.14);
+  color: var(--primary);
+}
+
+.plan-milestones-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-milestone-card {
+  border: 1px solid #e6dfd3;
+  border-radius: 10px;
+  background: #fbf9f5;
+  overflow: hidden;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.plan-milestone-card:hover {
+  border-color: #d3cab9;
+}
+
+.plan-milestone-card.expanded {
+  background: var(--surface);
+  border-color: rgba(63, 163, 77, 0.48);
+  box-shadow: 0 3px 12px rgba(45, 40, 32, 0.06);
+}
+
+.plan-milestone-card.done {
+  opacity: 0.72;
+  background: var(--surface-alt);
+}
+
+.plan-milestone-card.done.expanded {
+  opacity: 0.94;
+}
+
+.plan-milestone-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.plan-milestone-check-wrap {
+  flex: 0 0 auto;
+  align-items: center;
+  margin: 0;
+}
+
+.plan-milestone-check-wrap .goal-milestone-check {
+  margin-top: 0;
+}
+
+.plan-milestone-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+.plan-milestone-toggle .milestone-text {
+  word-break: break-word;
+  line-height: 1.35;
+}
+
+.plan-milestone-card.done .plan-milestone-toggle .milestone-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.plan-milestone-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.plan-milestone-step-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-milestone-step-pill.done {
+  background: rgba(63, 163, 77, 0.14);
+  border-color: rgba(63, 163, 77, 0.35);
+  color: var(--primary);
+}
+
+.plan-milestone-chevron {
+  font-size: 12px;
+  color: var(--text-muted);
+  width: 14px;
+  text-align: center;
+}
+
+.plan-milestone-delete-btn {
+  flex: 0 0 auto;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.plan-milestone-header:hover .plan-milestone-delete-btn,
+.plan-milestone-delete-btn:hover {
+  opacity: 1;
+}
+
+.plan-milestone-mini-bar {
+  height: 3px;
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.plan-milestone-mini-fill {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.25s ease;
+}
+
+.plan-milestone-dropdown {
+  border-top: 1px solid var(--border);
+  padding: 12px;
+  background: var(--surface);
+}
+
+.plan-milestone-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-ms-empty {
+  padding: 2px 0 6px;
+}
+
+.plan-ms-add-row {
+  margin-top: 10px;
+}
+
+.plan-ms-task-picker {
+  margin-top: 8px;
+}
+
+.plan-ms-link-task-toggle.active {
+  background: rgba(63, 163, 77, 0.14);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.plan-ms-task-unlink-btn {
+  color: var(--text-muted);
+  font-size: 16px;
+  padding: 0 4px;
+  line-height: 1;
+}
+
+.plan-ms-task-unlink-btn:hover {
+  color: var(--danger);
+}
+
+.plan-quick-move-ms {
+  max-width: 155px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.plan-milestone-add-row {
+  margin-top: 2px;
+}
+
+/* Collapsible Plan Drawers */
+.plan-drawers-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.plan-drawer {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #fbf9f5;
+  overflow: hidden;
+}
+
+.plan-drawer.plan-drawer-quiet {
+  opacity: 0.78;
+}
+
+.plan-drawer.is-open {
+  opacity: 1;
+  background: var(--surface);
+}
+
+.plan-drawer-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  text-align: left;
+  color: var(--text);
+  transition: background-color 0.14s ease;
+}
+
+.plan-drawer-header:hover {
+  background: rgba(0, 0, 0, 0.025);
+}
+
+.plan-drawer-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-drawer-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.plan-drawer-preview {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.plan-drawer-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.plan-drawer-chevron {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.plan-drawer-body {
+  border-top: 1px solid var(--border);
+  padding: 12px 14px;
+}
+
+.plan-drawer-body .plan-strategy-box {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+.plan-drawer-body .plan-quick-goals-list,
+.plan-drawer-body .plan-linked-habits,
+.plan-drawer-body .plan-linked-tasks {
+  margin-bottom: 10px;
+}
+
+/* Dark Mode for Milestone Accordion & Drawers */
+html[data-theme="dark"] .plan-achieved-pill {
+  background: rgba(78, 184, 93, 0.16);
+  color: #7ee38d;
+}
+
+html[data-theme="dark"] .plan-milestone-card {
+  background: #231f1b;
+  border-color: #3a332c;
+}
+
+html[data-theme="dark"] .plan-milestone-card:hover {
+  border-color: #4f453b;
+}
+
+html[data-theme="dark"] .plan-milestone-card.expanded {
+  background: #1f1c18;
+  border-color: rgba(78, 184, 93, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .plan-milestone-card.done {
+  background: #1a1714;
+}
+
+html[data-theme="dark"] .plan-milestone-toggle {
+  color: #efe9e0;
+}
+
+html[data-theme="dark"] .plan-milestone-step-pill {
+  background: #2b2620;
+  border-color: #3d352e;
+  color: #b4a999;
+}
+
+html[data-theme="dark"] .plan-milestone-step-pill.done {
+  background: rgba(78, 184, 93, 0.18);
+  border-color: rgba(78, 184, 93, 0.35);
+  color: #7ee38d;
+}
+
+html[data-theme="dark"] .plan-milestone-mini-bar {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .plan-milestone-dropdown {
+  background: #1b1815;
+  border-top-color: #342d26;
+}
+
+html[data-theme="dark"] .plan-quick-move-ms {
+  background: #28231e;
+  border-color: #3a332c;
+  color: #d6ccc0;
+}
+
+html[data-theme="dark"] .plan-drawer {
+  background: #221e1a;
+  border-color: #363029;
+}
+
+html[data-theme="dark"] .plan-drawer.is-open {
+  background: #1e1a17;
+}
+
+html[data-theme="dark"] .plan-drawer-header:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="dark"] .plan-drawer-title,
+html[data-theme="dark"] .plan-drawer-preview {
+  color: #a89e90;
+}
+
+html[data-theme="dark"] .plan-drawer-body {
+  border-top-color: #342d26;
+}

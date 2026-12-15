@@ -1,4 +1,5 @@
 data.json
 node_modules/
+.probe/
 .DS_Store
 Thumbs.db

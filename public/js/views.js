@@ -19,16 +19,28 @@ const Views = {
   _activeQuote: null,
 
   // Infinite habit timeline state
-  HABIT_PAST_DAYS: 28,
+  HABIT_PAST_DAYS: 60,
   HABIT_FUTURE_DAYS: 1,
   HABIT_CHUNK_DAYS: 21,
-  HABIT_INITIAL_PAST_RUNWAY: 21,
-  HABIT_INITIAL_FUTURE_RUNWAY: 42,
+  HABIT_INITIAL_PAST_RUNWAY: 42,
+  // Hard cap on how far ahead of today the timeline can show. Future cells
+  // are disabled/blank, so we only render a small lookahead and anchor the
+  // default view near today instead of centering it in empty space.
+  HABIT_MAX_FUTURE_DAYS: 5,
+  // History always owns the viewport: the lookahead shrinks below the cap
+  // when the screen is too narrow to also show this many previous days.
+  HABIT_MIN_PAST_VISIBLE: 4,
   HABIT_EDGE_THRESHOLD: 180,
   HABIT_MAX_COLUMNS: 1100,
   _habitDates: [],
   _habitScrollRaf: null,
   _habitExtending: false,
+
+  // Mouse panning state for the habit timeline
+  HABIT_PAN_THRESHOLD: 4,
+  _habitPan: null,
+  _habitPanWindowBound: false,
+  _habitPanSuppressClick: false,
 
   async loadState() {
     this.state = await API.getState();
@@ -214,13 +226,14 @@ const Views = {
         this.HABIT_FUTURE_DAYS
       );
 
-      // On real screens, give the timeline a generous runway in both
-      // directions so today can sit comfortably near the middle. The test
-      // DOM has no layout, so the canonical 30-day window stays intact.
+      // On real screens, give the timeline a generous runway into the past so
+      // history fills the viewport, but only a small lookahead into the future
+      // (HABIT_MAX_FUTURE_DAYS). The test DOM has no layout, so the canonical
+      // 30-day window stays intact.
       if (this.habitGridHasLayout(grid)) {
         dates = this.getDatesBetween(
           DateUtils.addDays(dates[0], -this.HABIT_INITIAL_PAST_RUNWAY),
-          DateUtils.addDays(dates[dates.length - 1], this.HABIT_INITIAL_FUTURE_RUNWAY)
+          DateUtils.addDays(DateUtils.todayKey(), this.HABIT_MAX_FUTURE_DAYS)
         );
       }
     }
@@ -230,10 +243,18 @@ const Views = {
     });
 
     if (options.centerToday || builtFresh) {
-      const targetDate = options.centerToday
-        ? DateUtils.todayKey()
-        : DateUtils.addDays(DateUtils.todayKey(), this.currentHabitDateOffset || 0);
-      setTimeout(() => this.scrollHabitGridToDate(targetDate, false), 0);
+      setTimeout(() => {
+        if (this.habitGridHasLayout(grid)) {
+          // Open near today: history on the left, at most a few future days on
+          // the right, instead of centering today in a field of blank cells.
+          this.scrollHabitGridToRecent(false);
+        } else {
+          const targetDate = options.centerToday
+            ? DateUtils.todayKey()
+            : DateUtils.addDays(DateUtils.todayKey(), this.currentHabitDateOffset || 0);
+          this.scrollHabitGridToDate(targetDate, false);
+        }
+      }, 0);
     }
   },
 
@@ -338,6 +359,9 @@ const Views = {
     this._habitDates = dates.slice();
 
     if (anchor) this.restoreHabitAnchor(anchor);
+    // Prepending history shifts every column right; re-base an in-flight drag
+    // on the restored position so the next mousemove does not snap back.
+    if (this._habitPan) this._habitPan.virtualLeft = Number(grid.scrollLeft) || 0;
     this.bindHabitScroll();
     this.updateHabitRangeLabel();
 
@@ -544,6 +568,128 @@ const Views = {
     const grid = document.getElementById('habit-grid');
     if (!grid) return;
     grid.onscroll = () => this.onHabitScroll();
+    this.bindHabitPan(grid);
+  },
+
+  // --- Mouse panning: grab-and-drag plus wheel over the timeline ---
+  // Bound once per grid element; the table inside it is re-rendered constantly
+  // but the scroll container itself survives, so listeners stay attached.
+  bindHabitPan(grid = document.getElementById('habit-grid')) {
+    if (!grid || grid._habitPanBound) return;
+    grid._habitPanBound = true;
+
+    grid.addEventListener('mousedown', (e) => this.onHabitPanStart(e));
+    grid.addEventListener('wheel', (e) => this.onHabitWheel(e), { passive: false });
+
+    grid.addEventListener('selectstart', (e) => {
+      if (this._habitPan && this._habitPan.moved && e.preventDefault) e.preventDefault();
+    });
+
+    // A drag that actually moved must not also toggle the cell it ended on.
+    // Capture phase so this runs before the cell's own click handler.
+    grid.addEventListener('click', (e) => {
+      if (!this._habitPanSuppressClick) return;
+      this._habitPanSuppressClick = false;
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+    }, true);
+
+    if (this._habitPanWindowBound) return;
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    this._habitPanWindowBound = true;
+    window.addEventListener('mousemove', (e) => this.onHabitPanMove(e));
+    window.addEventListener('mouseup', () => this.onHabitPanEnd());
+    window.addEventListener('blur', () => this.onHabitPanEnd());
+  },
+
+  onHabitPanStart(e) {
+    if (e.button !== 0) return;
+    const grid = document.getElementById('habit-grid');
+    if (!grid || !this.habitGridHasLayout(grid)) return;
+    if ((Number(grid.scrollWidth) || 0) <= (Number(grid.clientWidth) || 0) + 1) return;
+
+    const target = e.target;
+    if (target && target.closest &&
+        target.closest('.habit-delete-row-btn, .cell-note-badge, .note-tray-pill')) return;
+
+    const left = Number(grid.scrollLeft) || 0;
+    this._habitPan = {
+      startX: e.clientX,
+      lastX: e.clientX,
+      virtualLeft: left,
+      moved: false
+    };
+  },
+
+  onHabitPanMove(e) {
+    const pan = this._habitPan;
+    if (!pan) return;
+
+    const grid = document.getElementById('habit-grid');
+    if (!grid) { this._habitPan = null; return; }
+
+    if (!pan.moved) {
+      if (Math.abs(e.clientX - pan.startX) < this.HABIT_PAN_THRESHOLD) return;
+      pan.moved = true;
+      grid.classList.add('habit-panning');
+    }
+
+    const dx = e.clientX - pan.lastX;
+    pan.lastX = e.clientX;
+    if (e.preventDefault) e.preventDefault();
+
+    // Fractional baseline: scrollLeft rounds to whole pixels, so keeping the
+    // target as a float stops slow drags from stalling on sub-pixel moves.
+    const max = Math.max(0, (Number(grid.scrollWidth) || 0) - (Number(grid.clientWidth) || 0));
+    pan.virtualLeft = Math.min(max, Math.max(0, pan.virtualLeft - dx));
+    grid.scrollLeft = pan.virtualLeft;
+  },
+
+  onHabitPanEnd() {
+    const pan = this._habitPan;
+    if (!pan) return;
+    this._habitPan = null;
+
+    const grid = document.getElementById('habit-grid');
+    if (grid && grid.classList) grid.classList.remove('habit-panning');
+
+    if (pan.moved) {
+      this._habitPanSuppressClick = true;
+      // click fires in the same turn as mouseup; if none arrives (released
+      // outside the grid) drop the flag so the next real click works.
+      setTimeout(() => { this._habitPanSuppressClick = false; }, 0);
+    }
+  },
+
+  onHabitWheel(e) {
+    const grid = document.getElementById('habit-grid');
+    if (!grid || !this.habitGridHasLayout(grid)) return;
+
+    const max = Math.max(0, (Number(grid.scrollWidth) || 0) - (Number(grid.clientWidth) || 0));
+    if (max <= 0) return;
+
+    let dx = Number(e.deltaX) || 0;
+    let dy = Number(e.deltaY) || 0;
+    const lineSize = 16;
+    if (e.deltaMode === 1) { dx *= lineSize; dy *= lineSize; }
+    else if (e.deltaMode === 2) {
+      const page = Number(grid.clientWidth) || 600;
+      dx *= page; dy *= page;
+    }
+
+    // Vertical wheel drives the timeline horizontally; a genuine horizontal
+    // trackpad swipe wins when it is the larger component.
+    const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+    if (!delta) return;
+
+    const current = Number(grid.scrollLeft) || 0;
+    const next = Math.min(max, Math.max(0, current + delta));
+    // Already at the end: leave the event alone so the page can still scroll.
+    if (Math.abs(next - current) < 0.5) return;
+
+    if (e.preventDefault) e.preventDefault();
+    grid.scrollLeft = next;
+    if (this._habitPan) this._habitPan.virtualLeft = next;
   },
 
   onHabitScroll() {
@@ -599,13 +745,15 @@ const Views = {
 
     if (nearEnd) {
       const room = this.HABIT_MAX_COLUMNS - nextDates.length;
-      if (room > 0) {
+      const last = nextDates[nextDates.length - 1];
+      const maxDate = DateUtils.addDays(DateUtils.todayKey(), this.HABIT_MAX_FUTURE_DAYS);
+      if (room > 0 && last < maxDate) {
         const count = Math.min(this.HABIT_CHUNK_DAYS, room);
-        const last = nextDates[nextDates.length - 1];
-        nextDates = nextDates.concat(this.getDatesBetween(
+        const extension = this.getDatesBetween(
           DateUtils.addDays(last, 1),
           DateUtils.addDays(last, count)
-        ));
+        ).filter(d => d <= maxDate);
+        nextDates = nextDates.concat(extension);
       }
     }
 
@@ -649,6 +797,12 @@ const Views = {
     if (!dateKey) return false;
     const grid = document.getElementById('habit-grid');
     if (!grid) return false;
+
+    // Never scroll past the hard future lookahead cap on real screens.
+    if (this.habitGridHasLayout(grid)) {
+      const maxDate = DateUtils.addDays(DateUtils.todayKey(), this.HABIT_MAX_FUTURE_DAYS);
+      if (dateKey > maxDate) dateKey = maxDate;
+    }
 
     if (!this._habitDates.includes(dateKey)) {
       this.centerHabitTimelineOn(dateKey, smooth);
@@ -696,6 +850,50 @@ const Views = {
     return true;
   },
 
+  // Anchor the default habit view near today: history fills the left, with at
+  // most HABIT_MAX_FUTURE_DAYS future columns on the right. Today is always
+  // kept on-screen, even on narrow viewports, by trimming the lookahead to fit.
+  scrollHabitGridToRecent(smooth = false) {
+    const grid = document.getElementById('habit-grid');
+    if (!grid || !this.habitGridHasLayout(grid) || !this._habitDates.length) return false;
+
+    const todayStr = DateUtils.todayKey();
+    const todayHeader = grid.querySelector(`th.day-header[data-date="${todayStr}"]`);
+    if (!todayHeader) return false;
+
+    const viewport = Number(grid.clientWidth) || 0;
+    const sticky = grid.querySelector('th.habit-header');
+    const stickyWidth = Number(sticky && sticky.offsetWidth) || 0;
+    const colWidth = Number(todayHeader.offsetWidth) || 46;
+    const visibleWidth = Math.max(0, viewport - stickyWidth);
+
+    // Reserve one column for today itself, then show as many future days as
+    // fit, capped at HABIT_MAX_FUTURE_DAYS. Right-align that last column so
+    // everything to its left is history. On narrow screens the lookahead is
+    // trimmed further so at least HABIT_MIN_PAST_VISIBLE past days survive.
+    const columnsThatFit = Math.max(0, Math.floor(visibleWidth / colWidth));
+    const roomForFuture = Math.max(0, columnsThatFit - 1 - this.HABIT_MIN_PAST_VISIBLE);
+    const futureToShow = Math.min(this.HABIT_MAX_FUTURE_DAYS, roomForFuture);
+    const rightDate = DateUtils.addDays(todayStr, futureToShow);
+    const rightHeader = grid.querySelector(`th.day-header[data-date="${rightDate}"]`) || todayHeader;
+
+    const headerRight = (Number(rightHeader.offsetLeft) || 0) + (Number(rightHeader.offsetWidth) || 0);
+    const maxScroll = Math.max(0, (Number(grid.scrollWidth) || 0) - viewport);
+    const left = Math.min(maxScroll, Math.max(0, headerRight - viewport));
+
+    if (smooth && typeof grid.scrollTo === 'function') {
+      try {
+        grid.scrollTo({ left, behavior: 'smooth' });
+      } catch (_) {
+        grid.scrollLeft = left;
+      }
+    } else {
+      grid.scrollLeft = left;
+    }
+    this.updateHabitRangeLabel();
+    return true;
+  },
+
   scrollHabitsByDays(days, smooth = true) {
     if (!this._habitDates.length) return false;
     const baseDate = this.getHabitVisibleCenterDate();
@@ -706,16 +904,20 @@ const Views = {
     const grid = document.getElementById('habit-grid');
     if (!grid) return;
 
-    const target = dateKey || DateUtils.todayKey();
+    let target = dateKey || DateUtils.todayKey();
+    const hasLayout = this.habitGridHasLayout(grid);
+    const maxDate = DateUtils.addDays(DateUtils.todayKey(), this.HABIT_MAX_FUTURE_DAYS);
+    if (hasLayout && target > maxDate) target = maxDate;
+
     let dates = this.getDatesBetween(
       DateUtils.addDays(target, -this.HABIT_PAST_DAYS),
       DateUtils.addDays(target, this.HABIT_FUTURE_DAYS)
     );
 
-    if (this.habitGridHasLayout(grid)) {
+    if (hasLayout) {
       dates = this.getDatesBetween(
         DateUtils.addDays(dates[0], -this.HABIT_INITIAL_PAST_RUNWAY),
-        DateUtils.addDays(dates[dates.length - 1], this.HABIT_INITIAL_FUTURE_RUNWAY)
+        maxDate
       );
     }
 

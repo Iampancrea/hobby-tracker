@@ -230,7 +230,11 @@ const App = {
     document.getElementById('today-btn').addEventListener('click', () => {
       Views.currentHabitDateOffset = 0;
       if (Views.habitGridHasLayout()) {
-        Views.scrollHabitGridToDate(DateUtils.todayKey());
+        if (Views._habitDates.includes(DateUtils.todayKey())) {
+          Views.scrollHabitGridToRecent(true);
+        } else {
+          Views.renderHabits();
+        }
       } else {
         Views.renderHabits({ centerToday: true });
       }

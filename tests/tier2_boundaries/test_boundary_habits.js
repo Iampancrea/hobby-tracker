@@ -17,11 +17,12 @@ describe('Tier 2: Boundary & Corner Cases — Habits (R2)', () => {
     if (env) env.teardown();
   });
 
-  test('T2-R2-01: 30-Day Window Boundary Shifts', async () => {
+  test('T2-R2-01: Timeline window boundary shifts stay contiguous', async () => {
     const habit = await env.Storage.createHabit({ name: 'Hydration', icon: '💧', color: '#3fa34d' });
     await env.Views.loadState();
     await env.Views.renderHabits();
 
+    const expectedDates = env.Views.getDatesAround(0, env.Views.HABIT_PAST_DAYS, env.Views.HABIT_FUTURE_DAYS);
     const offsets = [-30, -60, -90];
     for (const offset of offsets) {
       env.Views.currentHabitDateOffset = offset;
@@ -32,16 +33,25 @@ describe('Tier 2: Boundary & Corner Cases — Habits (R2)', () => {
       const dateHeaders = Array.from(allHeaders).filter(th => !th.classList.contains('habit-header'));
       assert.strictEqual(
         dateHeaders.length,
-        30,
-        `Habit grid must render contiguous 30-day columns when offset by ${offset} days, found ${dateHeaders.length}`
+        expectedDates.length,
+        `Habit grid must render ${expectedDates.length} contiguous columns when offset by ${offset} days, found ${dateHeaders.length}`
       );
 
-      // Verify cells for the habit row match the 30-day block geometry
+      // The whole block must shift by exactly the requested offset
+      const shifted = env.Views.getDatesAround(offset, env.Views.HABIT_PAST_DAYS, env.Views.HABIT_FUTURE_DAYS);
+      assert.strictEqual(dateHeaders[0].dataset.date, shifted[0], `First column must shift to ${shifted[0]} at offset ${offset}`);
+      assert.strictEqual(
+        dateHeaders[dateHeaders.length - 1].dataset.date,
+        shifted[shifted.length - 1],
+        `Last column must shift to ${shifted[shifted.length - 1]} at offset ${offset}`
+      );
+
+      // Verify cells for the habit row match the block geometry
       const cells = env.document.querySelectorAll(`.day-cell[data-habit="${habit.id}"]`);
       assert.strictEqual(
         cells.length,
-        30,
-        `Habit row must render exactly 30 cells at offset ${offset}`
+        expectedDates.length,
+        `Habit row must render exactly ${expectedDates.length} cells at offset ${offset}`
       );
 
       // Verify date sequence has no nulls or NaNs

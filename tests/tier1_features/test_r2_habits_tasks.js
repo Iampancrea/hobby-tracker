@@ -16,16 +16,26 @@ describe('Tier 1: Feature R2 - Habits 30-Day Grid & Dedicated Tasks View', () =>
     if (env) env.teardown();
   });
 
-  test('T1-R2-01: Habits 30-Day Grid Layout renders exactly 30 date columns', async () => {
+  test('T1-R2-01: Habits grid renders the full contiguous timeline window', async () => {
     env.switchView('habits');
     await env.Storage.createHabit({ name: 'Meditation', icon: '🧘', color: '#3fa34d' });
     await env.Views.renderHabits();
 
     const dateHeaders = env.document.querySelectorAll('#habit-grid table thead th:not(.habit-header), #habit-grid th.day-header, #habit-grid th.date-header, #habit-grid .grid-header-day');
+    // Layout-less DOM keeps the canonical window: past runway + today + lookahead.
+    const expected = env.Views.HABIT_PAST_DAYS + 1 + env.Views.HABIT_FUTURE_DAYS;
     assert.strictEqual(
       dateHeaders.length,
-      30,
-      `Habits grid must render exactly 30 date column headers, found ${dateHeaders.length}`
+      expected,
+      `Habits grid must render ${expected} date column headers, found ${dateHeaders.length}`
+    );
+
+    const expectedDates = env.Views.getDatesAround(0, env.Views.HABIT_PAST_DAYS, env.Views.HABIT_FUTURE_DAYS);
+    assert.strictEqual(dateHeaders[0].dataset.date, expectedDates[0], 'First column must start at the past runway edge');
+    assert.strictEqual(
+      dateHeaders[dateHeaders.length - 1].dataset.date,
+      expectedDates[expectedDates.length - 1],
+      'Last column must end at the lookahead edge'
     );
   });
 

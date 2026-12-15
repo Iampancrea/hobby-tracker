@@ -510,6 +510,27 @@ html[data-theme="dark"] .quote-impact-big {
   overflow-y: visible;
 }
 
+/* Grab-and-drag panning on the habit timeline */
+.habit-grid {
+  cursor: grab;
+  overscroll-behavior-x: contain;
+}
+
+.habit-grid .calendar-table th {
+  cursor: grab;
+}
+
+.habit-grid.habit-panning,
+.habit-grid.habit-panning * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.habit-grid.habit-panning .day-cell:hover {
+  background: transparent;
+}
+
 .calendar-table {
   border-collapse: separate;
   border-spacing: 0;
